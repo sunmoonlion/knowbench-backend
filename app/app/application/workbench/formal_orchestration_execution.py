@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -16,9 +16,7 @@ from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
     FormalTaskSnapshot,
     dependency_for_step,
-    execution_slot,
     execution_steps,
-    expanded_plan,
     fixed_step_outputs,
     host_snapshot,
     invocation_definition,
@@ -38,7 +36,7 @@ from app.domain.workbench.formal_method_plan_generated import (
     validate_plan_inputs,
     validate_step_outputs,
 )
-from app.domain.workbench.formal_recursive import node_artifact, node_key
+from app.domain.workbench.formal_recursive import PlanIndex, node_artifact, node_key
 from app.domain.workbench.ordinary_expert import ConsumerMethod, ConsumerPlan
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
@@ -58,22 +56,6 @@ def instruction_phase(snapshot, step, slot):
 
 def step_call_key(task_id, slot):
     return "formal-method-step:" + task_id + ":" + slot
-
-
-def step_identity(task, step, index):
-    snapshot = host_snapshot(task)
-    if recursive_plan(snapshot):
-        from app.domain.workbench.formal_recursive import node_identity
-
-        return node_identity(task, expanded_plan(snapshot).leaf_nodes[index])
-    return {
-        "identity_basis": "formal_dependency",
-        "task_id": str(task["id"]),
-        "snapshot_digest": task["pack_digest"],
-        "slot": step.id,
-        "step_index": index,
-        "reference": step.candidates[0].model_dump(mode="json"),
-    }
 
 
 async def save_step_output(repo, task_id, attempt_id, name, outputs):
@@ -247,19 +229,27 @@ def check_isolation(attempts, predecessors, refs):
         raise CapabilityError("Review execution no longer matches its isolated handoff")
 
 
-async def step_context(
-    repo: WorkbenchStore, task: Row, attempt: Row
-) -> tuple[TaskSnapshot, MethodStep, FrozenFormalMethod | ConsumerMethod, Row]:
+@dataclass(frozen=True)
+class ResolvedStep:
+    snapshot: TaskSnapshot
+    step: MethodStep
+    method: FrozenFormalMethod | ConsumerMethod
+    inputs: Row
+    nested_call: Row | None
+
+
+async def step_context(repo: WorkbenchStore, task: Row, attempt: Row) -> ResolvedStep:
     """Resolve the active leaf from the frozen root, not from caller-controlled refs."""
     snapshot = host_snapshot(task)
-    steps = execution_steps(snapshot)
+    graph = PlanIndex(snapshot)
+    steps = tuple(node.step for node in graph.leaves)
     index = int(task["current_step"])
     if not 0 <= index < len(steps):
         raise CapabilityError("Formal step cursor is outside its plan")
     step = steps[index]
     frozen = dependency_for_step(snapshot, step)
     refs = attempt.get("refs") or {}
-    slot = execution_slot(snapshot, index)
+    slot = graph.slot(index)
     if (
         str(attempt["task_id"]) != str(task["id"])
         or refs.get("kind") != "formal_orchestration_step"
@@ -268,10 +258,11 @@ async def step_context(
         or refs.get("snapshot_digest") != task["pack_digest"]
         or refs.get("reference") != frozen.reference.model_dump(mode="json")
         or attempt["step_id"] != slot
-        or attempt["step_version"] != digest(step_identity(task, step, index))
+        or attempt["step_version"] != digest(graph.step_identity(task, index))
     ):
         raise CapabilityError("Formal step Attempt differs from its pinned plan")
-    if recursive_plan(snapshot):
+    call = None
+    if graph.nested:
         from app.application.workbench.formal_recursive_runtime import resolve_leaf
 
         call, inputs, bindings, extra = await resolve_leaf(repo, task, snapshot)
@@ -298,7 +289,7 @@ async def step_context(
         inputs
     ):
         raise CapabilityError("Formal step input artifact binding changed")
-    return snapshot, step, frozen, inputs
+    return ResolvedStep(snapshot, step, frozen, inputs, call)
 
 
 class FormalOrchestrationExecution:
@@ -364,7 +355,8 @@ class FormalOrchestrationExecution:
                     ):
                         return task["state"]
                 snapshot = host_snapshot(task)
-                steps = execution_steps(snapshot)
+                graph = PlanIndex(snapshot)
+                steps = tuple(node.step for node in graph.leaves)
                 if task["state"] == TaskState.RECEIVED:
                     await led.transition(task_id, TaskState.VALIDATING)
                     task = await repo.get_task(task_id)
@@ -387,7 +379,7 @@ class FormalOrchestrationExecution:
                 if not 0 <= index < len(steps):
                     raise CapabilityError("Formal step cursor is outside its plan")
                 step = steps[index]
-                slot = execution_slot(snapshot, index)
+                slot = graph.slot(index)
                 active = task.get("active_attempt_id")
                 if active is None:
                     from app.domain.workbench.ordinary_expert import ConsumerPlan
@@ -413,7 +405,7 @@ class FormalOrchestrationExecution:
                             )
                         )["state"]
                     extra = {}
-                    identity = step_identity(task, step, index)
+                    identity = graph.step_identity(task, index)
                     if recursive_plan(snapshot):
                         from app.application.workbench.formal_recursive_runtime import (
                             execution_scopes,
@@ -835,8 +827,11 @@ class FormalOrchestrationExecution:
                 ):
                     return task["state"]
                 if status == "succeeded":
-                    _, step, frozen, step_inputs = await step_context(
-                        repo, task, attempt
+                    resolved = await step_context(repo, task, attempt)
+                    step, frozen, step_inputs = (
+                        resolved.step,
+                        resolved.method,
+                        resolved.inputs,
                     )
             outputs = None
             if status == "succeeded":
@@ -970,7 +965,8 @@ class FormalOrchestrationExecution:
                 return task["state"]
             if str(task.get("active_attempt_id")) != attempt_id:
                 raise CapabilityError("Formal step is no longer active")
-            snapshot, step, _, _ = await step_context(repo, task, attempt)
+            resolved = await step_context(repo, task, attempt)
+            snapshot, step = resolved.snapshot, resolved.step
             refs = attempt.get("refs") or {}
             linked = refs.get("capability_call_id")
             if observed is not None:

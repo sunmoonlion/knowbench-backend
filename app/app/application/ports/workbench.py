@@ -401,9 +401,6 @@ class WorkbenchStore(
     async def save_connection_defaults(
         self, owner, asset, revision, reason, choices, *, request=None, fingerprint=None
     ) -> dict: ...
-    async def capability_call_by_invocation(
-        self, owner: str, session_id: str, invocation_key: str
-    ) -> dict[str, Any] | None: ...
     async def reserve_upstream(
         self, owner: str, call_id: str, upstream: Upstream
     ) -> Reservation: ...

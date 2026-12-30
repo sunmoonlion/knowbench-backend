@@ -33,6 +33,7 @@ from app.domain.workbench.capabilities import (
 )
 from app.domain.workbench.errors import (
     Forbidden,
+    IdempotencyConflict,
     NotFound,
     StaleStateVersion,
 )
@@ -261,6 +262,29 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
         assert "excluded from this turn" in str(degraded["inputs"])
         with pytest.raises(Forbidden):
             await svc.gateway.runtime(sid, token)
+
+
+async def test_conflicting_tool_insert_rolls_back_new_approval(db, monkeypatch):
+    sid, _, key, token, remote = await prepared(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        svc = service(repo, remote)
+        insert = repo.add_call
+
+        async def competing_call(row):
+            # Force the unique-key conflict after lookup and before INSERT.
+            await insert({**row, "id": str(uuid4())})
+            return await insert(row)
+
+        monkeypatch.setattr(repo, "add_call", competing_call)
+        with pytest.raises(IdempotencyConflict):
+            await request_call(svc, sid, token, key, {"to": "reader@example.test"})
+        assert remote.calls == []
+        for table in ("workbench_interactions", "workbench_calls"):
+            assert not await s.scalar(
+                text(f"SELECT count(*) FROM {table} WHERE session_id=:sid"),
+                {"sid": sid},
+            )
 
 
 async def test_approval_exact_once_replay_and_owner(db):

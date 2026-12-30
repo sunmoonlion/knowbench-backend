@@ -442,8 +442,8 @@ class InstructionRunner:
                                 step_context,
                             )
 
-                            _, _, frozen, _ = await step_context(repo, task, attempt)
-                            step = frozen.draft.definition.procedure
+                            resolved = await step_context(repo, task, attempt)
+                            step = resolved.method.draft.definition.procedure
                         else:
                             step = snapshot.draft.definition.procedure
                         if step.kind != "direct":

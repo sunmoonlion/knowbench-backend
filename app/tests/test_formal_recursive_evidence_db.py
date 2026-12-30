@@ -10,8 +10,8 @@ from sqlalchemy import text
 from test_formal_execution_db import status
 from test_workbench_ledger_db import db as db  # noqa: F401
 
-from app.application.workbench.formal_recursive_evidence import (
-    collect_recursive_evidence,
+from app.application.workbench.formal_evidence import (
+    collect_case_evidence,
 )
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.formal_recursive import TREE_ADAPTER
@@ -20,7 +20,7 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 async def collected(db, ctx):
     async with db() as session:
-        return await collect_recursive_evidence(
+        return await collect_case_evidence(
             WorkbenchRepository(session),
             ctx.request,
             ctx.request.execution.suite.cases[0],

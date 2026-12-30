@@ -12,17 +12,15 @@ from app.application.workbench.formal_orchestration_execution import (
     instruction_phase,
     isolation_sources,
     producer_isolation,
-    step_identity,
 )
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_execution import (
-    execution_slot,
-    execution_steps,
     host_snapshot,
 )
 from app.domain.workbench.formal_method_generated import ReviewPhaseStep
 from app.domain.workbench.formal_method_plan_generated import review_group
+from app.domain.workbench.formal_recursive import PlanIndex
 from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE, ConsumerPlan
 
 
@@ -50,9 +48,9 @@ def review_route(task: dict, attempt: dict) -> ReviewRoute | None:
         index = refs["step_index"]
         if not edge or type(index) is not int or index < 0:
             return None
-        steps = execution_steps(snapshot)
-        step = steps[index]
-        slot = execution_slot(snapshot, index)
+        graph = PlanIndex(snapshot)
+        step = graph.leaves[index].step
+        slot = graph.slot(index)
         role = step.role if isinstance(step, ReviewPhaseStep) else slot
         member = role if role in (edge.reviewer, *edge.producers[1:]) else None
         quote = refs["instruction_quote"]
@@ -62,7 +60,7 @@ def review_route(task: dict, attempt: dict) -> ReviewRoute | None:
             or quote.get("caller") != ORDINARY_SOURCE
             or refs.get("slot") != slot
             or attempt["step_id"] != slot
-            or attempt["step_version"] != digest(step_identity(task, step, index))
+            or attempt["step_version"] != digest(graph.step_identity(task, index))
             or refs.get("review_member") != member
             or refs.get("review_phase") != instruction_phase(snapshot, step, slot)
         ):
@@ -80,7 +78,7 @@ def review_route(task: dict, attempt: dict) -> ReviewRoute | None:
             quote.get("family"),
             quote.get("producer_family"),
             required,
-            isolation_sources(edge, steps[:index]),
+            isolation_sources(edge, (node.step for node in graph.leaves[:index])),
         )
     except (
         WorkbenchError,

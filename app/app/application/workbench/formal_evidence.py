@@ -19,7 +19,9 @@ from app.domain.workbench.formal_adapter import (
 )
 from app.domain.workbench.formal_execution import (
     case_key,
+    case_verdict,
     direct_procedure,
+    recursive_plan,
     snapshot_for_task,
     structured_outputs,
     validate_values,
@@ -29,7 +31,6 @@ from app.domain.workbench.formal_method_execution_generated import (
     FormalExecutionCase,
     FormalMethodExecutionRequest,
     bounded_json,
-    evaluate_assertions,
     fingerprint,
 )
 from app.domain.workbench.method_authorization import MethodAuthorization
@@ -56,36 +57,6 @@ async def collect_case_evidence(
     """
     from app.domain.workbench.formal_method_generated import Orchestration
 
-    if isinstance(request.draft.definition.procedure, Orchestration):
-        from app.domain.workbench.formal_execution import recursive_plan
-
-        if result.get("task_id"):
-            try:
-                owner = await repo.actor_for_subject(request.owner_subject)
-                if owner is None:
-                    return {
-                        "result": result,
-                        "governance": None,
-                        "validated": False,
-                        "errors": ["owner_missing"],
-                    }
-                task = await repo.get_task(result["task_id"], owner_actor_id=owner)
-                recursive = recursive_plan(snapshot_for_task(task))
-            except (WorkbenchError, ValueError, TypeError, KeyError):
-                recursive = False
-            if recursive:
-                from app.application.workbench.formal_recursive_evidence import (
-                    collect_recursive_evidence,
-                )
-
-                return await collect_recursive_evidence(
-                    repo, request, case, repetition, result
-                )
-        from app.application.workbench.formal_orchestration_evidence import (
-            collect_plan_evidence,
-        )
-
-        return await collect_plan_evidence(repo, request, case, repetition, result)
     evidence = {"result": result, "governance": None, "validated": False, "errors": []}
     errors = evidence["errors"]
 
@@ -98,12 +69,35 @@ async def collect_case_evidence(
         if owner is None:
             errors.append("owner_missing")
             return evidence
-        if not result.get("task_id") or not result.get("attempt_id"):
-            errors.append("task_or_attempt_missing")
+        orchestrated = isinstance(request.draft.definition.procedure, Orchestration)
+        if not result.get("task_id") or (
+            not orchestrated and not result.get("attempt_id")
+        ):
+            errors.append(
+                "root:task_or_owner_missing"
+                if orchestrated
+                else "task_or_attempt_missing"
+            )
             return evidence
         task = await repo.get_task(result["task_id"], owner_actor_id=owner)
-        attempt = await repo.get_attempt(result["attempt_id"])
         snapshot = snapshot_for_task(task)
+        if orchestrated:
+            from app.application.workbench.formal_orchestration_evidence import (
+                collect_plan_evidence,
+            )
+            from app.application.workbench.formal_recursive_evidence import (
+                collect_recursive_evidence,
+            )
+
+            collect = (
+                collect_recursive_evidence
+                if recursive_plan(snapshot)
+                else collect_plan_evidence
+            )
+            return await collect(
+                repo, request, case, repetition, result, owner, task, snapshot
+            )
+        attempt = await repo.get_attempt(result["attempt_id"])
         refs, actual = (
             attempt.get("refs") or {},
             (attempt.get("refs") or {}).get("formal_result") or {},
@@ -208,21 +202,10 @@ async def collect_case_evidence(
             actual.get("outputs_digest") == digest(outputs),
             "driver_output_digest_mismatch",
         )
-        assertions = (
-            evaluate_assertions(case, outputs) if outcome == "succeeded" else ()
+        expected_status, assertions = case_verdict(
+            case, outcome, outputs, actual.get("rejection_code")
         )
-        require(
-            result["assertions"] == [a.model_dump(mode="json") for a in assertions],
-            "assertion_result_mismatch",
-        )
-        passed = outcome == case.expected.outcome and (
-            all(a.passed for a in assertions)
-            if outcome == "succeeded"
-            else actual.get("rejection_code") == case.expected.rejection_code
-        )
-        expected_status = (
-            "passed" if passed else "cancelled" if outcome == "cancelled" else "failed"
-        )
+        require(result["assertions"] == assertions, "assertion_result_mismatch")
         require(result["status"] == expected_status, "case_verdict_mismatch")
         require(
             outcome not in ("pending", "unknown", "cancelled"),

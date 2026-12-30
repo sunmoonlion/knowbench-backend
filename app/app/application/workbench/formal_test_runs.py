@@ -8,7 +8,7 @@ has been retained with the admission record.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
 from app.application.workbench import formal_conditions, program_inbox
@@ -23,6 +23,7 @@ from app.application.workbench.formal_partial_delivery import (
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.program_environment_requests import pinned_image
 from app.application.workbench.session_service import SessionService
+from app.application.workbench.test_runs import ACTIVE, attach_case, save_trial
 from app.application.workbench.trial_charges import trial_charges
 from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
 from app.domain.workbench.errors import (
@@ -40,6 +41,7 @@ from app.domain.workbench.formal_execution import (
     FormalTaskSnapshot,
     PinnedFormalMethod,
     case_key,
+    case_verdict,
     recursive_plan,
     snapshot_for_task,
     validate_values,
@@ -65,7 +67,6 @@ from app.domain.workbench.formal_method_execution_generated import (
     ReceiveBranch,
     TrialModelPreview,
     TrialModelReview,
-    evaluate_assertions,
     fingerprint,
 )
 from app.domain.workbench.formal_method_generated import Orchestration
@@ -81,10 +82,7 @@ if TYPE_CHECKING:
     from app.application.workbench.test_runs import KnowbotTestConductor
 
 
-ACTIVE = ("accepted", "running", "waiting")
-
-
-def formal_run(run):
+def formal_run(run: dict[str, Any]) -> bool:
     return (run.get("request") or {}).get("contract") == FORMAL_RUNTIME
 
 
@@ -178,11 +176,7 @@ class FormalExecutions:
     async def author(self, request: FormalMethodExecutionRequest) -> str:
         owner = await self.formal._owner(request.owner_subject)
         envs = await self.repo.list_environments(owner_actor_id=owner)
-        if not any(
-            str(e["id"]) == request.runner.environment_id
-            and request.runner.workspace_root in (e.get("roots") or [])
-            for e in envs
-        ):
+        if request.runner.select(envs) is None:
             raise CapabilityError(
                 "The execution environment or workspace is not the author's"
             )
@@ -254,7 +248,8 @@ class FormalExecutions:
                     )
             else:
                 owner = await self.author(request)
-                for case, n in expanded(request):
+                trials = expanded(request)
+                for case, n in trials:
                     await program_inbox.formal_selection(
                         self.capabilities,
                         owner,
@@ -270,9 +265,7 @@ class FormalExecutions:
                     raise CapabilityError(
                         "Direct MCP execution currently requires one exact access requirement"
                     )
-                if Decimal(request.execution.budget.limit) < Decimal("0.000001") * len(
-                    expanded(request)
-                ):
+                if request.execution.budget.per_case(len(trials)) <= 0:
                     raise CapabilityError(
                         "Budget is too small for the number of test repetitions"
                     )
@@ -322,21 +315,11 @@ class FormalExecutions:
                         ) from exc
                 elif not isinstance(request.draft.definition.procedure, Orchestration):
                     await self.reviewed_policy(owner, request)
-                await self.repo.insert_test_run(
-                    dict(
-                        run_id=run_id,
-                        caller=caller,
-                        owner_subject=request.owner_subject,
-                        digest=request.fingerprint().removeprefix("sha256:"),
-                        request=request.model_dump(mode="json", by_alias=True),
-                        budget_limit=Decimal(request.execution.budget.limit),
-                        timeout_seconds=request.execution.timeout_seconds,
-                        max_wait_seconds=request.execution.max_wait_seconds,
-                    ),
-                    [
-                        dict(case_id=case_key(c.case_id, n), position=i)
-                        for i, (c, n) in enumerate(expanded(request))
-                    ],
+                await save_trial(
+                    self.repo,
+                    caller,
+                    request,
+                    [case_key(c.case_id, n) for c, n in trials],
                 )
         return await self.status(request.owner_subject, run_id, caller=caller)
 
@@ -594,14 +577,10 @@ class FormalExecutions:
         owner, run, request = await self.load(subject, run_id, caller)
         if body.owner_subject != subject or run["status"] not in ACTIVE:
             raise Forbidden("This execution cannot accept an action decision")
-        row = next(
-            (
-                r
-                for r in await self.repo.list_test_cases(run_id)
-                if r["case_id"] == case_key(body.case_id, body.repetition)
-            ),
-            None,
+        cases = await self.repo.list_test_cases(
+            run_id, case_id=case_key(body.case_id, body.repetition)
         )
+        row = cases[0] if len(cases) == 1 else None
         call = await self.repo.capability_call(owner, call_id)
         if (
             not row
@@ -632,13 +611,8 @@ class FormalExecutions:
     async def cancel(self, subject, run_id, *, caller):
         async with self.repo.transaction():
             await self.repo.lock_formal_execution(run_id)
-            owner, run, request = await self.load(subject, run_id, caller, lock=True)
+            _, run, request = await self.load(subject, run_id, caller, lock=True)
             if run["status"] in ACTIVE:
-                for row in await self.repo.list_test_cases(run_id):
-                    if row.get("task_id"):
-                        await Ledger(self.repo).request_cancel(
-                            str(row["task_id"]), control="runtime", owner_actor_id=owner
-                        )
                 await self.finish(
                     run,
                     request,
@@ -654,7 +628,7 @@ class FormalExecutions:
         case: FormalExecutionCase,
         n: int,
         row: dict[str, Any],
-    ) -> None:
+    ) -> dict[str, Any]:
         task = await self.repo.get_task(str(row["task_id"]), for_update=True)
         snapshot = None
         if task["state"] in (TaskState.CANCELLED, TaskState.FAILED):
@@ -709,28 +683,17 @@ class FormalExecutions:
                 }
             else:
                 actual = {**actual, **exports}
-        assertions = (
-            evaluate_assertions(case, actual.get("outputs") or {})
-            if outcome == "succeeded"
-            else ()
-        )
-        passed = outcome == case.expected.outcome and (
-            all(a.passed for a in assertions)
-            if outcome == "succeeded"
-            else actual.get("rejection_code") == case.expected.rejection_code
+        verdict, assertions = case_verdict(
+            case, outcome, actual.get("outputs") or {}, actual.get("rejection_code")
         )
         result = {
             **initial_case(case, n, row),
-            "status": "passed"
-            if passed
-            else "cancelled"
-            if outcome == "cancelled"
-            else "failed",
+            "status": verdict,
             "outcome": outcome,
             "rejection_code": actual.get("rejection_code"),
             "attempt_id": str(attempt["id"]) if attempt else None,
             "call_id": refs.get("capability_call_id"),
-            "assertions": [a.model_dump(mode="json") for a in assertions],
+            "assertions": assertions,
             "detail": actual.get("detail")
             or (task.get("rejection") or {}).get("message")
             or "",
@@ -811,6 +774,7 @@ class FormalExecutions:
                 self.repo, request, task, snapshot, case, n, result, attempts
             ),
         )
+        return result
 
     async def finish(
         self,
@@ -822,10 +786,10 @@ class FormalExecutions:
         grants: CompositionGrants | None = None,
     ) -> None:
         """Caller serializes this run. Retained evidence is sealed only once."""
-        run_id, owner = (
-            str(run["run_id"]),
-            await self.formal._owner(request.owner_subject),
-        )
+        if request.owner_subject != run["owner_subject"]:
+            raise Forbidden("Trial owner changed")
+        run_id = str(run["run_id"])
+        owner = await self.formal._owner(request.owner_subject)
         rows = {r["case_id"]: r for r in await self.repo.list_test_cases(run_id)}
         # Case assertions may already have a result. The sealed evidence also
         # requires the final debit, even for zero-rated jobs. Never wait to cancel.
@@ -835,34 +799,30 @@ class FormalExecutions:
                     run_id, blocked_reason="script_meter_pending"
                 )
             return
+        if forced:
+            # The ledger locks the task and treats terminal states as a no-op.
+            for row in rows.values():
+                if row.get("task_id") and (
+                    forced == "cancelled" or not row.get("result")
+                ):
+                    await Ledger(self.repo).request_cancel(
+                        str(row["task_id"]), control="runtime", owner_actor_id=owner
+                    )
         results, evidence_cases = [], []
         for case, n in expanded(request):
             row = rows[case_key(case.case_id, n)]
-            if not row.get("result"):
-                if row.get("task_id"):
-                    task = await self.repo.get_task(str(row["task_id"]))
-                    if forced and task["state"] not in TASK_TERMINAL:
-                        await Ledger(self.repo).request_cancel(
-                            str(task["id"]), control="runtime", owner_actor_id=owner
-                        )
-                    await self.record_case(run, request, case, n, row)
-                    row = next(
-                        r
-                        for r in await self.repo.list_test_cases(run_id)
-                        if r["case_id"] == row["case_id"]
-                    )
-                else:
-                    result = {
-                        **initial_case(case, n),
-                        "status": "cancelled" if forced == "cancelled" else "failed",
-                        "outcome": "cancelled" if forced == "cancelled" else "failed",
-                        "detail": detail,
-                    }
-                    await self.repo.update_test_case(
-                        run_id, row["case_id"], result=result
-                    )
-                    row["result"] = result
-            result = row["result"]
+            result = row.get("result")
+            if not result and row.get("task_id"):
+                result = await self.record_case(run, request, case, n, row)
+            elif not result:
+                outcome = "cancelled" if forced == "cancelled" else "failed"
+                result = {
+                    **initial_case(case, n),
+                    "status": outcome,
+                    "outcome": outcome,
+                    "detail": detail,
+                }
+                await self.repo.update_test_case(run_id, row["case_id"], result=result)
             results.append(result)
             evidence_cases.append(
                 await collect_case_evidence(self.repo, request, case, n, result)
@@ -1183,17 +1143,17 @@ class FormalExecutions:
         await self.repo.reconcile_test_run_spent(run_id)
 
 
-async def advance_formal(conductor: KnowbotTestConductor, run_id: str) -> None:
+async def advance_formal(
+    conductor: KnowbotTestConductor, initial: dict[str, Any]
+) -> None:
     """Called by the existing conductor, using its account and queue lifecycle."""
     factory = conductor.formal_capabilities
     if factory is None:
         return
+    run_id = initial["run_id"]
     task_id = None
     async with conductor.stores() as reader:
         async with reader.transaction():
-            initial = await reader.get_test_run(run_id)
-            if not initial or initial["status"] not in ACTIVE:
-                return
             planning = FormalMethodExecutionRequest.model_validate(initial["request"])
             closed = bool(planning.draft.source and planning.draft.source.kind == "a2a")
             rows = await reader.list_test_cases(run_id)
@@ -1350,11 +1310,6 @@ async def advance_formal(conductor: KnowbotTestConductor, run_id: str) -> None:
             return
         case, repetition = expanded(request)[current["position"]]
         if task and task["state"] in TASK_TERMINAL:
-            current = next(
-                r
-                for r in await repo.list_test_cases(run_id)
-                if r["case_id"] == current["case_id"]
-            )
             await svc.record_case(run, request, case, repetition, current)
             return
         try:
@@ -1436,9 +1391,7 @@ async def advance_formal(conductor: KnowbotTestConductor, run_id: str) -> None:
                 else None,
                 model_probe=request.execution.model_probe if case.uses_probe else None,
             )
-            per_case = (Decimal(request.execution.budget.limit) / len(rows)).quantize(
-                Decimal("0.000001"), rounding=ROUND_DOWN
-            )
+            per_case = request.execution.budget.per_case(len(rows))
             if per_case <= 0:
                 raise CapabilityError(
                     "Budget is too small for the number of test repetitions"
@@ -1461,23 +1414,14 @@ async def advance_formal(conductor: KnowbotTestConductor, run_id: str) -> None:
             )
             task_id = made["task_id"]
             await program_inbox.assign(repo, account.actor_id, task_id, pins)
-            await repo.update_test_case(
+            await attach_case(
+                repo,
                 run_id,
                 current["case_id"],
-                task_id=task_id,
-                session_id=session["session_id"],
-                project_id=account.project_id,
+                session,
+                made,
+                drive=case.uses_probe
+                or bool(request.draft.source and request.draft.source.is_instruction),
             )
-            if (
-                case.uses_probe
-                or (request.draft.source and request.draft.source.is_instruction)
-            ) and not made.get("queued_behind"):
-                talk = await repo.get_session(session["session_id"])
-                await repo.enqueue_command(
-                    session_id=session["session_id"],
-                    sandbox_id=str(talk["sandbox_id"]),
-                    kind="task.drive",
-                    payload={"task_id": task_id},
-                )
     if task_id and not case.uses_probe:
         await FormalExecution(conductor.stores, factory).drive(task_id)

@@ -79,20 +79,36 @@ def test_an_artifact_over_the_limit_is_omitted_with_its_size() -> None:
     assert out["artifact_omitted_bytes"] == _json_bytes(big) > ARTIFACT_BYTES
 
 
+def final_file(text: str) -> list[dict]:
+    return [
+        {
+            "method_id": "writeup",
+            "instance_id": "writeup_1",
+            "result": {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "version": 1,
+                "digest": "c" * 64,
+            },
+            "deliverable": {
+                "path": "底稿/成稿.md",
+                "text": text,
+                "truncated": False,
+                "step_id": "writeup_1",
+            },
+        }
+    ]
+
+
 def test_a_long_deliverable_is_cut_and_marked() -> None:
     out = case_outputs(
         run_id="knowlab-run-0001",
         case_id="c1",
         steps=[],
-        deliverable={
-            "path": "底稿/成稿.md",
-            "text": "字" * (DELIVERABLE_CHARS + 1),
-            "truncated": False,
-        },
-        deliverable_note=None,
+        plan_version=1,
+        final_outputs=final_file("字" * (DELIVERABLE_CHARS + 1)),
     )
-    assert out["deliverable"]["truncated"] is True
-    assert len(out["deliverable"]["text"]) == DELIVERABLE_CHARS
+    assert out["final_outputs"][0]["deliverable"]["truncated"] is True
+    assert len(out["final_outputs"][0]["deliverable"]["text"]) == DELIVERABLE_CHARS
     assert out["contract"] == "knowbot-test-run/v1" and out["error"] is None
 
 
@@ -109,18 +125,16 @@ def test_over_the_total_the_biggest_artifacts_go_first_then_the_deliverable() ->
         run_id="knowlab-run-0001",
         case_id="c1",
         steps=steps,
-        deliverable={
-            "path": "a.md",
-            "text": "稿" * DELIVERABLE_CHARS,
-            "truncated": False,
-        },
-        deliverable_note=None,
+        plan_version=1,
+        final_outputs=final_file("稿" * DELIVERABLE_CHARS),
     )
     assert _json_bytes(out) <= OUTPUTS_BYTES
     omitted = [s for s in out["steps"] if "artifact_omitted_bytes" in s]
     kept = [s for s in out["steps"] if "artifact" in s]
     assert omitted and kept  # 只拿掉够用的几步，不是全拿掉
-    assert out["deliverable"]["truncated"] is False  # 交回物让出来就够了，成稿不截
+    assert (
+        out["final_outputs"][0]["deliverable"]["truncated"] is False
+    )  # 交回物让出来就够了，成稿不截
 
 
 def test_notes_are_capped() -> None:
@@ -128,7 +142,6 @@ def test_notes_are_capped() -> None:
         run_id="knowlab-run-0001",
         case_id="c1",
         steps=[],
-        deliverable=None,
         deliverable_note="没" * 600,
         error="错" * 600,
     )
@@ -149,13 +162,13 @@ def test_too_much_besides_artifacts_still_ends_under_the_limit() -> None:
         )
         for n in range(40)
     ]
-    for deliverable in (None, {"path": "a.md", "text": "稿", "truncated": False}):
+    for finals in (None, final_file("稿")):
         out = case_outputs(
             run_id="knowlab-run-0001",
             case_id="c1",
             steps=many,
-            deliverable=deliverable,
-            deliverable_note=None,
+            plan_version=1 if finals else None,
+            final_outputs=finals,
         )
         assert _json_bytes(out) <= OUTPUTS_BYTES
         assert len(out["steps"]) == 40 and out["steps"][0]["outcome"] == "rejected"
@@ -177,18 +190,17 @@ def test_the_last_resort_keeps_only_the_outcomes() -> None:
         run_id="knowlab-run-0001",
         case_id="c1",
         steps=noisy,
-        deliverable={
-            "path": "a.md",
-            "text": "稿" * DELIVERABLE_CHARS,
-            "truncated": False,
-        },
-        deliverable_note=None,
+        plan_version=1,
+        final_outputs=final_file("稿" * DELIVERABLE_CHARS),
     )
     assert _json_bytes(out) <= OUTPUTS_BYTES
     assert out["error"] == "产出太大，只带回各步的结局"
+    final = out["final_outputs"][0]
     assert (
-        out["deliverable"] is None and out["deliverable_note"] == "成稿太大，这次没带回"
+        final["deliverable"] is None
+        and final["note"] == "这份成稿太大，本次只保留已验成果引用"
     )
+    assert final["result"] == final_file("稿")[0]["result"]
     assert all(s["checks"] == [] for s in out["steps"])
 
 

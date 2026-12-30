@@ -7,33 +7,32 @@ an intermediate execution scope. Only complete observed host trees qualify.
 """
 
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import InvalidOperation
 
 from app.application.workbench.formal_orchestration_evidence import (
     _approval,
+    _require,
+    _zero,
     instruction_step_proof,
+    reference_key,
     step_registration,
+    verify_completed_plan,
+    verify_plan_verdict,
 )
-from app.application.workbench.script_budget import task_script_cost
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_adapter import call_matches_source, host_kind
 from app.domain.workbench.formal_execution import (
-    case_key,
     fixed_step_outputs,
     invocation_definition,
-    snapshot_for_task,
 )
 from app.domain.workbench.formal_host import host_intent_digest
-from app.domain.workbench.formal_method_compiler_generated import FrozenMethod
 from app.domain.workbench.formal_method_execution_generated import (
     bounded_json,
-    evaluate_assertions,
     fingerprint,
 )
 from app.domain.workbench.formal_method_plan_generated import (
     bind_step_inputs,
-    expand_unique_plan,
     export_outputs,
     unique_plan,
     validate_plan_inputs,
@@ -41,31 +40,17 @@ from app.domain.workbench.formal_method_plan_generated import (
 )
 from app.domain.workbench.formal_recursive import (
     TREE_ADAPTER,
+    PlanIndex,
     node_artifact,
-    node_identity,
     node_key,
     node_slot,
 )
 from app.domain.workbench.method_authorization import MethodAuthorization
-from app.domain.workbench.states import AttemptState, TaskState
-
-
-def _require(condition, code):
-    if not condition:
-        raise ValueError(code)
+from app.domain.workbench.states import AttemptState
 
 
 def _time(value):
     return datetime.fromisoformat(value) if isinstance(value, str) else value
-
-
-def _zero(value):
-    amount = Decimal(str(value))
-    return amount.is_finite() and amount == 0
-
-
-def _ref(reference):
-    return (reference.method_id, reference.version, reference.digest)
 
 
 def _call_fact(call):
@@ -137,7 +122,7 @@ class _Tree:
         owner,
         task,
         snapshot,
-        plan,
+        graph,
         attempts,
         events,
         run,
@@ -145,9 +130,9 @@ class _Tree:
         evidence,
     ):
         self.repo, self.owner, self.task = repo, owner, task
-        self.snapshot, self.plan, self.attempts = snapshot, plan, attempts
+        self.snapshot, self.graph, self.attempts = snapshot, graph, attempts
         self.events, self.evidence = events, evidence
-        self.nodes = {node.path: node for node in plan.nodes}
+        self.nodes = graph.nodes
         self.frozen = {
             (f.reference.method_id, f.reference.version): f
             for f in snapshot.dependencies
@@ -166,7 +151,7 @@ class _Tree:
             node_key(self.task["id"], node.path),
         )
         _require(call is not None, "method_call_missing")
-        identity = node_identity(self.task, node)
+        identity = self.graph.node_identity(self.task, node)
         _require(
             call["kind"] == "method"
             and call["origin"] == "method"
@@ -199,7 +184,7 @@ class _Tree:
             "method_expansion_event_mismatch",
         )
         self.calls[node.path] = call
-        return call
+        return call, identity
 
     async def scope(self, path, call, method_id, parent):
         created = [
@@ -384,7 +369,7 @@ class _Tree:
             node = self.nodes[(*path, step.id)]
             arguments = bind_step_inputs(step, inputs, accepted)
             bindings = [v for v in versions if v["step_id"] in step.depends_on]
-            call = await self.call(node, parent, arguments, bindings)
+            call, identity = await self.call(node, parent, arguments, bindings)
             item = {
                 "path": list(node.path),
                 "parent_path": list(path),
@@ -393,7 +378,7 @@ class _Tree:
                 "method_call_id": str(call["id"]),
                 "parent_call_id": str(parent["id"]),
                 "call": _call_fact(call),
-                "identity": node_identity(self.task, node),
+                "identity": identity,
                 "identity_digest": call["digest"],
                 "inputs_digest": digest(arguments),
                 "input_bindings": bindings,
@@ -487,7 +472,7 @@ class _Tree:
             str(attempt["task_id"]) == str(self.task["id"])
             and str(attempt["session_id"]) == str(self.task["session_id"])
             and attempt["step_id"] == slot
-            and attempt["step_version"] == digest(node_identity(self.task, node))
+            and attempt["step_version"] == digest(item["identity"])
             and attempt["status"] == AttemptState.COMPLETED
             and not refs.get("usage_pending")
             and not refs.get("pending_usage")
@@ -664,7 +649,9 @@ class _Tree:
         return outputs, artifact
 
 
-async def collect_recursive_evidence(repo, request, case, repetition, result) -> dict:
+async def collect_recursive_evidence(
+    repo, request, case, repetition, result, owner, task, snapshot
+) -> dict:
     evidence = {
         "adapter": TREE_ADAPTER,
         "result": result,
@@ -676,19 +663,8 @@ async def collect_recursive_evidence(repo, request, case, repetition, result) ->
     }
     stage = "root"
     try:
-        owner = await repo.actor_for_subject(request.owner_subject)
-        _require(owner is not None and result.get("task_id"), "task_or_owner_missing")
-        task = await repo.get_task(result["task_id"], owner_actor_id=owner)
-        snapshot = snapshot_for_task(task)
-        resolved = {
-            (f.reference.method_id, f.reference.version): FrozenMethod(
-                f.reference, f.draft.definition
-            )
-            for f in snapshot.dependencies
-        }
-        plan = expand_unique_plan(
-            snapshot.method_id, invocation_definition(snapshot), resolved
-        )
+        graph = PlanIndex(snapshot)
+        plan = graph.plan
         _require(
             any(n.kind != "tool" for n in plan.nodes),
             "tree_adapter_requires_nested_calls",
@@ -710,23 +686,14 @@ async def collect_recursive_evidence(repo, request, case, repetition, result) ->
             for a in attempts
         ]
         direct_refs = {
-            _ref(s.candidates[0]) for s in unique_plan(invocation_definition(snapshot))
+            reference_key(s.candidates[0])
+            for s in unique_plan(invocation_definition(snapshot))
         }
         _require(
-            str(task["owner_actor_id"]) == str(owner)
-            and str(task["id"]) == result["task_id"]
-            and snapshot.run_id == request.run_id
-            and snapshot.method_id == request.method_id
-            and snapshot.request_digest == request.fingerprint()
-            and snapshot.draft == request.draft
-            and snapshot.case_id == result["case_id"] == case.case_id
-            and snapshot.repetition == result["repetition"] == repetition
-            and snapshot.caller == case.caller == result.get("caller", "host") == "host"
-            and fingerprint(snapshot.arguments) == fingerprint(case.input.values)
-            and direct_refs <= {_ref(ref) for ref in request.dependencies}
+            direct_refs <= {reference_key(ref) for ref in request.dependencies}
             and len(snapshot.dependencies) == len(plan.dependencies)
-            and {_ref(f.reference) for f in snapshot.dependencies}
-            == {_ref(ref) for ref in plan.dependencies},
+            and {reference_key(f.reference) for f in snapshot.dependencies}
+            == {reference_key(ref) for ref in plan.dependencies},
             "tree_snapshot_identity_mismatch",
         )
         for frozen in snapshot.dependencies:
@@ -741,30 +708,20 @@ async def collect_recursive_evidence(repo, request, case, repetition, result) ->
                 and row["document"] == frozen.model_dump(mode="json", by_alias=True),
                 "dependency_registration_mismatch",
             )
-        run = await repo.get_test_run(str(request.run_id))
-        cases = await repo.list_test_cases(
-            str(request.run_id), case_id=case_key(case.case_id, repetition)
+        root, run = await verify_completed_plan(
+            repo,
+            request,
+            case,
+            repetition,
+            result,
+            owner,
+            task,
+            snapshot,
+            attempts,
+            nested=True,
         )
         _require(
-            run is not None
-            and run["request"] == request.model_dump(mode="json", by_alias=True)
-            and run["digest"] == request.fingerprint().removeprefix("sha256:")
-            and run["owner_subject"] == request.owner_subject
-            and run["caller"] == "knowlab"
-            and len(cases) == 1
-            and cases[0].get("result") == result
-            and str(cases[0].get("task_id")) == str(task["id"])
-            and str(cases[0].get("session_id")) == str(task["session_id"]),
-            "persisted_tree_case_mismatch",
-        )
-        _require(
-            task["state"] == TaskState.SUCCEEDED
-            and result["outcome"] == "succeeded"
-            and task.get("active_attempt_id") is None
-            and task.get("active_interaction_id") is None
-            and task.get("cancel_requested_at") is None
-            and len(attempts) == len(plan.leaf_nodes)
-            and str(attempts[-1]["id"]) == result["attempt_id"]
+            len(attempts) == len(plan.leaf_nodes)
             and task["current_step"] == len(plan.leaf_nodes) - 1,
             "tree_execution_incomplete",
         )
@@ -779,43 +736,8 @@ async def collect_recursive_evidence(repo, request, case, repetition, result) ->
             ),
         )
         events = [e for e in events if str(e.get("task_id")) == str(task["id"])]
-        model_events = await repo.list_record_events(
-            session_id=str(task["session_id"]),
-            types=("turn/started", "turn/completed", "thread/tokenUsage/updated"),
-        )
-        _require(not model_events, "unexpected_tree_model_execution")
-        _require(
-            Decimal(str(task["budget"].get("used", "0")))
-            == await task_script_cost(repo, task["id"])
-            + sum(
-                Decimal(a["refs"]["instruction_usage"]["amount"])
-                for a in attempts
-                if "instruction_quote" in a["refs"]
-            )
-            and _zero(task["budget"].get("reserved", "0")),
-            "unexpected_tree_cost",
-        )
-        root = await repo.call_by_key(
-            owner, str(task["session_id"]), "task:" + str(task["id"])
-        )
-        _require(
-            root is not None
-            and root["kind"] == "method"
-            and root["origin"] == "method"
-            and root["status"] == "succeeded"
-            and root.get("parent_call_id") is None
-            and root.get("attempt_id") is None
-            and str(root["owner_actor_id"]) == str(owner)
-            and str(root["session_id"]) == str(task["session_id"])
-            and str(root["task_id"]) == str(task["id"])
-            and root["digest"] == digest(["task:" + str(task["id"])])
-            and root["detail"].get("identity_basis") == "host_task"
-            and root["detail"].get("task_id") == str(task["id"]),
-            "tree_root_call_mismatch",
-        )
-        assert root is not None and run is not None
         tree = _Tree(
-            repo, owner, task, snapshot, plan, attempts, events, run, request, evidence
+            repo, owner, task, snapshot, graph, attempts, events, run, request, evidence
         )
         tree.calls[()] = root
         await tree.scope((), root, snapshot.method_id, None)
@@ -859,16 +781,7 @@ async def collect_recursive_evidence(repo, request, case, repetition, result) ->
             "unexpected_tree_artifact_inventory",
         )
         stage = "assertions"
-        assertions = evaluate_assertions(case, outputs)
-        passed = case.expected.outcome == "succeeded" and all(
-            a.passed for a in assertions
-        )
-        _require(
-            result["assertions"] == [a.model_dump(mode="json") for a in assertions]
-            and result["status"] == ("passed" if passed else "failed")
-            and result.get("rejection_code") is None,
-            "tree_assertion_or_verdict_mismatch",
-        )
+        verify_plan_verdict(case, outputs, result, "tree")
         evidence.update(
             validated=True,
             outputs=outputs,

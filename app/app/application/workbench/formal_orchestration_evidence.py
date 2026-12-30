@@ -20,7 +20,9 @@ from app.domain.workbench.formal_adapter import (
     retained_registration,
 )
 from app.domain.workbench.formal_execution import (
+    FormalTaskSnapshot,
     case_key,
+    case_verdict,
     dependency_for_step,
     invocation_definition,
     orchestration_plan,
@@ -32,7 +34,6 @@ from app.domain.workbench.formal_method_execution_generated import (
     FormalExecutionCase,
     FormalMethodExecutionRequest,
     bounded_json,
-    evaluate_assertions,
     fingerprint,
 )
 from app.domain.workbench.formal_method_plan_generated import (
@@ -564,12 +565,134 @@ async def verify_step_evidence(
     )
 
 
+def reference_key(reference):
+    return reference.method_id, reference.version, reference.digest
+
+
+def matches_host_root(root: dict | None, task: dict) -> bool:
+    task_id = str(task["id"])
+    return (
+        root is not None
+        and root["kind"] == "method"
+        and root["origin"] == "method"
+        and root.get("parent_call_id") is None
+        and str(root["task_id"]) == task_id
+        and str(root["session_id"]) == str(task["session_id"])
+        and str(root["owner_actor_id"]) == str(task["owner_actor_id"])
+        and root["digest"] == digest(["task:" + task_id])
+        and root["detail"].get("identity_basis") == "host_task"
+        and root["detail"].get("task_id") == task_id
+    )
+
+
+async def verify_completed_plan(
+    repo: WorkbenchStore,
+    request: FormalMethodExecutionRequest,
+    case: FormalExecutionCase,
+    repetition: int,
+    result: dict,
+    owner: str,
+    task: dict,
+    snapshot: FormalTaskSnapshot,
+    attempts: list[dict],
+    *,
+    nested: bool,
+) -> tuple[dict, dict]:
+    """Verify the same persisted trial before accepting either shape of step evidence."""
+    kind = "tree" if nested else "plan"
+    _require(
+        str(task["owner_actor_id"]) == str(owner)
+        and str(task["id"]) == result["task_id"]
+        and snapshot.run_id == request.run_id
+        and snapshot.method_id == request.method_id
+        and snapshot.request_digest == request.fingerprint()
+        and snapshot.draft == request.draft
+        and snapshot.case_id == result["case_id"] == case.case_id
+        and snapshot.repetition == result["repetition"] == repetition
+        and snapshot.caller == case.caller == result.get("caller", "host") == "host"
+        and fingerprint(snapshot.arguments) == fingerprint(case.input.values),
+        f"{kind}_snapshot_identity_mismatch",
+    )
+    run = await repo.get_test_run(str(request.run_id))
+    if run is None:
+        raise ValueError(
+            "persisted_tree_case_mismatch" if nested else "plan_run_missing"
+        )
+    matches = await repo.list_test_cases(
+        str(request.run_id), case_id=case_key(case.case_id, repetition)
+    )
+    _require(
+        run["request"] == request.model_dump(mode="json", by_alias=True)
+        and run["digest"] == request.fingerprint().removeprefix("sha256:")
+        and run["owner_subject"] == request.owner_subject
+        and run["caller"] == "knowlab"
+        and len(matches) == 1
+        and matches[0].get("result") == result
+        and str(matches[0].get("task_id")) == str(task["id"])
+        and str(matches[0].get("session_id")) == str(task["session_id"]),
+        f"persisted_{kind}_case_mismatch",
+    )
+    _require(
+        task["state"] == TaskState.SUCCEEDED
+        and result["outcome"] == "succeeded"
+        and task.get("active_attempt_id") is None
+        and task.get("active_interaction_id") is None
+        and task.get("cancel_requested_at") is None
+        and attempts
+        and str(attempts[-1]["id"]) == result["attempt_id"],
+        f"{kind}_execution_incomplete",
+    )
+    root = await repo.call_by_key(
+        owner, str(task["session_id"]), "task:" + str(task["id"])
+    )
+    if root is None:
+        raise ValueError(
+            "tree_root_call_mismatch" if nested else "plan_root_call_missing"
+        )
+    _require(
+        matches_host_root(root, task)
+        and root["status"] == "succeeded"
+        and (not nested or root.get("attempt_id") is None),
+        f"{kind}_root_call_mismatch",
+    )
+    model_events = await repo.list_record_events(
+        session_id=str(task["session_id"]),
+        types=("turn/started", "turn/completed", "thread/tokenUsage/updated"),
+    )
+    _require(not model_events, f"unexpected_{kind}_model_execution")
+    _require(
+        Decimal(str(task["budget"].get("used", "0")))
+        == await task_script_cost(repo, task["id"])
+        + sum(
+            Decimal(a["refs"]["instruction_usage"]["amount"])
+            for a in attempts
+            if "instruction_quote" in a["refs"]
+        )
+        and _zero(task["budget"].get("reserved", "0")),
+        f"unexpected_{kind}_cost",
+    )
+    return root, run
+
+
+def verify_plan_verdict(case, outputs, result, kind):
+    status, assertions = case_verdict(case, "succeeded", outputs, None)
+    _require(
+        result["assertions"] == assertions
+        and result["status"] == status
+        and result.get("rejection_code") is None,
+        f"{kind}_assertion_or_verdict_mismatch",
+    )
+
+
 async def collect_plan_evidence(
     repo: WorkbenchStore,
     request: FormalMethodExecutionRequest,
     case: FormalExecutionCase,
     repetition: int,
     result: dict[str, Any],
+    owner: str,
+    task: dict,
+    snapshot: FormalTaskSnapshot,
 ) -> dict[str, Any]:
     evidence = {
         "result": result,
@@ -580,11 +703,6 @@ async def collect_plan_evidence(
     }
     stage = "root"
     try:
-        owner = await repo.actor_for_subject(request.owner_subject)
-        if not owner or not result.get("task_id"):
-            raise ValueError("task_or_owner_missing")
-        task = await repo.get_task(result["task_id"], owner_actor_id=owner)
-        snapshot = snapshot_for_task(task)
         plan = orchestration_plan(snapshot)
         attempts = await repo.list_attempts(str(task["id"]))
         evidence.update(
@@ -623,50 +741,21 @@ async def collect_plan_evidence(
                 }
             )
         _require(
-            str(task["owner_actor_id"]) == str(owner)
-            and str(task["id"]) == result["task_id"]
-            and snapshot.run_id == request.run_id
-            and snapshot.method_id == request.method_id
-            and snapshot.request_digest == request.fingerprint()
-            and snapshot.draft == request.draft
-            and snapshot.case_id == result["case_id"] == case.case_id
-            and snapshot.repetition == result["repetition"] == repetition
-            and snapshot.caller == case.caller == result.get("caller", "host") == "host"
-            and fingerprint(snapshot.arguments) == fingerprint(case.input.values)
-            and {
-                (
-                    step.candidates[0].method_id,
-                    step.candidates[0].version,
-                    step.candidates[0].digest,
-                )
-                for step in orchestration_plan(snapshot)
-            }
-            == {
-                (
-                    leaf.reference.method_id,
-                    leaf.reference.version,
-                    leaf.reference.digest,
-                )
-                for leaf in snapshot.dependencies
-            },
+            {reference_key(step.candidates[0]) for step in plan}
+            == {reference_key(leaf.reference) for leaf in snapshot.dependencies},
             "plan_snapshot_identity_mismatch",
         )
-        run = await repo.get_test_run(str(request.run_id))
-        if run is None:
-            raise ValueError("plan_run_missing")
-        matches = await repo.list_test_cases(
-            str(request.run_id), case_id=case_key(case.case_id, repetition)
-        )
-        _require(
-            run["request"] == request.model_dump(mode="json", by_alias=True)
-            and run["digest"] == request.fingerprint().removeprefix("sha256:")
-            and run["owner_subject"] == request.owner_subject
-            and run["caller"] == "knowlab"
-            and len(matches) == 1
-            and matches[0].get("result") == result
-            and str(matches[0].get("task_id")) == str(task["id"])
-            and str(matches[0].get("session_id")) == str(task["session_id"]),
-            "persisted_plan_case_mismatch",
+        root, _ = await verify_completed_plan(
+            repo,
+            request,
+            case,
+            repetition,
+            result,
+            owner,
+            task,
+            snapshot,
+            attempts,
+            nested=False,
         )
         from app.application.workbench import formal_conditions
 
@@ -676,14 +765,7 @@ async def collect_plan_evidence(
             (idx, step) for idx, step in enumerate(plan) if step.id not in skipped_steps
         ]
         _require(
-            task["state"] == TaskState.SUCCEEDED
-            and result["outcome"] == "succeeded"
-            and task.get("active_attempt_id") is None
-            and task.get("active_interaction_id") is None
-            and task.get("cancel_requested_at") is None
-            and len(attempts) == len(executed_plan)
-            and bool(attempts)
-            and str(attempts[-1]["id"]) == result["attempt_id"]
+            len(attempts) == len(executed_plan)
             and (
                 task["current_step"] == len(plan) - 1
                 if not skipped_steps
@@ -692,42 +774,8 @@ async def collect_plan_evidence(
             "plan_execution_incomplete",
         )
         validate_plan_inputs(invocation_definition(snapshot), snapshot.arguments)
-        root = await repo.call_by_key(
-            owner, str(task["session_id"]), "task:" + str(task["id"])
-        )
-        if root is None:
-            raise ValueError("plan_root_call_missing")
-        _require(
-            root["kind"] == "method"
-            and root["origin"] == "method"
-            and root["status"] == "succeeded"
-            and root.get("parent_call_id") is None
-            and str(root["owner_actor_id"]) == str(owner)
-            and str(root["session_id"]) == str(task["session_id"])
-            and str(root["task_id"]) == str(task["id"])
-            and root["digest"] == digest(["task:" + str(task["id"])])
-            and root["detail"].get("identity_basis") == "host_task"
-            and root["detail"].get("task_id") == str(task["id"]),
-            "plan_root_call_mismatch",
-        )
         events = await repo.list_record_events(
             session_id=str(task["session_id"]), types=("method/permissionsConfirmed",)
-        )
-        model_events = await repo.list_record_events(
-            session_id=str(task["session_id"]),
-            types=("turn/started", "turn/completed", "thread/tokenUsage/updated"),
-        )
-        _require(not model_events, "unexpected_plan_model_execution")
-        _require(
-            Decimal(str(task["budget"].get("used", "0")))
-            == await task_script_cost(repo, task["id"])
-            + sum(
-                Decimal(a["refs"]["instruction_usage"]["amount"])
-                for a in attempts
-                if "instruction_quote" in a["refs"]
-            )
-            and _zero(task["budget"].get("reserved", "0")),
-            "unexpected_plan_cost",
         )
         accepted, versions = {}, []
         for pos, ((index, step), attempt, item) in enumerate(
@@ -766,17 +814,7 @@ async def collect_plan_evidence(
             and result.get("call_id") == attempts[-1]["refs"]["capability_call_id"],
             "plan_export_mismatch",
         )
-        assertions = evaluate_assertions(case, exported)
-        passed = case.expected.outcome == "succeeded" and all(
-            item.passed for item in assertions
-        )
-        _require(
-            result["assertions"]
-            == [item.model_dump(mode="json") for item in assertions]
-            and result["status"] == ("passed" if passed else "failed")
-            and result.get("rejection_code") is None,
-            "plan_assertion_or_verdict_mismatch",
-        )
+        verify_plan_verdict(case, exported, result, "plan")
         evidence.update(
             validated=True,
             **({"conditions": choices} if choices else {}),

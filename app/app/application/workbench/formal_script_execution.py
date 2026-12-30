@@ -14,9 +14,10 @@ from app.domain.workbench.formal_adapter import check_program_caller
 from app.domain.workbench.formal_execution import (
     FormalTaskSnapshot,
     dependency_for_step,
-    execution_steps,
     host_snapshot,
+    step_source,
 )
+from app.domain.workbench.formal_recursive import PlanIndex
 from app.domain.workbench.program_execution import (
     approved_program_image,
     program_input,
@@ -48,17 +49,11 @@ async def dispatch(
             bound_source = None
             leaf = None
             if snapshot.dependencies:
-                from app.domain.workbench.formal_execution import execution_slot
-
-                step = execution_steps(snapshot)[int(task["current_step"])]
-                leaf = dependency_for_step(snapshot, step)
+                graph = PlanIndex(snapshot)
+                index = int(task["current_step"])
+                leaf = dependency_for_step(snapshot, graph.leaves[index].step)
                 draft = leaf.draft
-                slot = execution_slot(snapshot, int(task["current_step"]))
-                bound_source = (
-                    snapshot.execution_source(leaf, slot)
-                    if isinstance(snapshot, ConsumerPlan)
-                    else snapshot.execution_source(leaf)
-                )
+                bound_source = step_source(snapshot, leaf, graph.slot(index))
             source = bound_source or draft.source
             source_owner = owner
             if isinstance(snapshot, ConsumerPlan) and leaf is not None:

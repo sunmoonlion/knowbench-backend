@@ -1,6 +1,7 @@
 """Real qualified nested methods, direct owner approval, restart and failed subtrees."""
 
 import json
+from unittest.mock import patch
 
 import pytest
 from formal_plan_support import advance, freeze
@@ -17,9 +18,11 @@ from app.bootstrap.workbench import workbench_stores
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import Forbidden
 from app.domain.workbench.formal_execution import expanded_plan, snapshot_for_task
+from app.domain.workbench.formal_host import validate_host_call
 from app.domain.workbench.formal_method_execution_generated import (
     FormalMethodExecutionRequest,
 )
+from app.domain.workbench.formal_method_plan_generated import expand_unique_plan
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -64,6 +67,16 @@ async def test_nested_qualified_methods_preserve_each_call_and_private_registrat
         root = next(c for c in methods if c["parent_call_id"] is None)
         by_id = {c["id"]: c for c in methods}
         for tool in tools:
+            attempt = next(
+                a for a in attempts if str(a["id"]) == str(tool["attempt_id"])
+            )
+            with patch(
+                "app.domain.workbench.formal_method_plan_generated.expand_unique_plan",
+                wraps=expand_unique_plan,
+            ) as expand:
+                validate_host_call(task, attempt, tool)
+                # One validation of the stored snapshot, one lookup in the current plan.
+                assert expand.call_count <= 2
             leaf = by_id[tool["parent_call_id"]]
             assert leaf["parent_call_id"] != root["id"]
             auth = await repo.method_authorization(ctx.owner, leaf["id"])

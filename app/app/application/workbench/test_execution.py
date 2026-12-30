@@ -9,7 +9,7 @@ from typing import Any
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.catalog import SOURCE_TEST
 from app.application.workbench.expert_desk import ExpertDesk
-from app.application.workbench.test_runs import KEEP, retired_trial
+from app.application.workbench.test_runs import KEEP, catalog_trial
 from app.domain.workbench.errors import NotFound
 from app.domain.workbench.test_runs import case_outputs, trial_profile_id
 
@@ -24,10 +24,8 @@ async def execution_view(
     run = await repo.get_test_run(run_id)
     if (
         run is None
-        or retired_trial(run)
+        or not catalog_trial(run)
         or (run.get("finished_at") and run["finished_at"] + KEEP <= datetime.now(UTC))
-        or (run.get("request") or {}).get("contract")
-        not in ("knowbot-test-run/v1", "knowbot-test-run/v2")
         or (run.get("request") or {}).get("owner_subject") != owner_subject
     ):
         raise NotFound("no such test run")
@@ -117,7 +115,6 @@ async def execution_view(
                     run_id=run_id,
                     case_id=case_id,
                     steps=full,
-                    deliverable=None,
                     deliverable_note=(
                         "测试已结束，成稿尚未归入测试记录，请重新读取。"
                         if sheet["state"] in {"SUCCEEDED", "FAILED", "CANCELLED"}

@@ -22,10 +22,12 @@ from app.domain.workbench.formal_execution import (
     execution_slot,
     expanded_plan,
     recursive_plan,
+    step_source,
     validate_values,
 )
 from app.domain.workbench.formal_host import validate_host_call
 from app.domain.workbench.formal_method_generated import ReviewPhaseStep
+from app.domain.workbench.formal_recursive import PlanIndex
 from app.domain.workbench.instruction_requests import instruction_job, receipt_reused
 from app.domain.workbench.method_authorization import (
     MethodAuthorization,
@@ -41,12 +43,10 @@ if TYPE_CHECKING:
 
 async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, arguments):
     formal, repo = svc.formal, svc.repo
-    slot = execution_slot(snapshot, int(task["current_step"]))
-    source = (
-        snapshot.execution_source(frozen, slot)
-        if isinstance(snapshot, ConsumerPlan)
-        else snapshot.execution_source(frozen)
-    )
+    graph = PlanIndex(snapshot)
+    index = int(task["current_step"])
+    slot = graph.slot(index)
+    source = step_source(snapshot, frozen, slot)
     subject = await repo.subject_of_actor(owner)
     procedure = frozen.draft.definition.procedure
     if (
@@ -80,7 +80,7 @@ async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, argumen
         else (owner, subject, source)
     )
     asset, entry = await formal.instruction_source(source_owner, source_subject, source)
-    active_step = expanded_plan(snapshot).leaf_nodes[int(task["current_step"])].step
+    active_step = graph.leaves[index].step
     slots = phase_inputs(frozen, active_step)
     job = instruction_job(
         frozen,
@@ -125,12 +125,14 @@ async def leaf_quote(
     from app.application.workbench.instruction_models import resolve_models
     from app.domain.workbench.formal_method_plan_generated import review_group
 
-    slot = execution_slot(snapshot, int(task["current_step"]))
+    graph = PlanIndex(snapshot)
+    index = int(task["current_step"])
+    slot = graph.slot(index)
     procedure = snapshot.draft.definition.procedure
     edge = review_group(procedure)
     if edge:
         await check_review_rules(svc.repo, task)
-    active_step = expanded_plan(snapshot).leaf_nodes[int(task["current_step"])].step
+    active_step = graph.leaves[index].step
     role = active_step.role if isinstance(active_step, ReviewPhaseStep) else slot
     caller = ORDINARY_SOURCE if ordinary else "knowlab"
     session = await svc.controlled_session(owner, task)
@@ -267,7 +269,8 @@ async def approved_leaf(svc, owner, task, caller, *, grants=None):
     repo = svc.repo
     attempt = await repo.get_attempt(str(task["active_attempt_id"]), for_update=True)
     refs = attempt["refs"]
-    snapshot, _, frozen, arguments = await step_context(repo, task, attempt)
+    resolved = await step_context(repo, task, attempt)
+    snapshot, frozen, arguments = resolved.snapshot, resolved.method, resolved.inputs
     ordinary = isinstance(snapshot, ConsumerPlan)
     if ordinary:
         from app.application.workbench.ordinary_expert_execution import check_execution
@@ -305,7 +308,6 @@ async def approved_leaf(svc, owner, task, caller, *, grants=None):
     validate_host_call(task, attempt, call)
     if recursive_plan(snapshot):
         from app.application.workbench.formal_recursive_runtime import execution_scopes
-        from app.domain.workbench.formal_recursive import node_key
 
         scopes = await execution_scopes(repo, task, snapshot)
         path = tuple(refs["path"])
@@ -319,22 +321,18 @@ async def approved_leaf(svc, owner, task, caller, *, grants=None):
                 if live != ancestor:
                     raise CapabilityError("Instruction ancestor registration changed")
         grant_parent_id = str(scopes[0].call_id)
-        key = node_key(task["id"], refs["path"])
+        child = resolved.nested_call
     else:
         grant_parent_id = None
         key = step_call_key(str(task["id"]), refs["slot"])
-    child = await repo.call_by_key(owner, str(task["session_id"]), key)
+        child = await repo.call_by_key(owner, str(task["session_id"]), key)
     if child is None or child["id"] != refs["method_call_id"]:
         raise CapabilityError("Instruction recipient differs from its approved child")
     job, asset, quote, registration, requirement, operation, binding = await leaf_input(
         svc, owner, task, attempt, snapshot, frozen, child, arguments
     )
     slot = execution_slot(snapshot, int(task["current_step"]))
-    source = (
-        snapshot.execution_source(frozen, slot)
-        if isinstance(snapshot, ConsumerPlan)
-        else snapshot.execution_source(frozen)
-    )
+    source = step_source(snapshot, frozen, slot)
     assert source is not None  # leaf_input verified the exact instruction source.
     intent = call["detail"]
     interaction = await repo.get_interaction(str(call["interaction_id"]))

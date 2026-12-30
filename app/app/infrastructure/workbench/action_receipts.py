@@ -319,20 +319,6 @@ class ActionReceipts:
             ).mappings()
         ]
 
-    async def capability_call_by_invocation(self, owner, session_id, invocation_key):
-        result = (
-            (
-                await self.session.execute(
-                    text("""SELECT * FROM workbench_calls
-            WHERE owner_actor_id=:o AND session_id=:s AND call_key=:k AND origin='managed'"""),
-                    {"o": owner, "s": session_id, "k": invocation_key},
-                )
-            )
-            .mappings()
-            .first()
-        )
-        return row(result) if result else None
-
     async def cleanup_backlog(self):
         # Retries update call/Attempt metadata. Only immutable lifecycle times
         # measure how long a reservation or a retired unit has actually waited.

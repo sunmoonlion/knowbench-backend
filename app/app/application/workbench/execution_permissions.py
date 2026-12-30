@@ -6,11 +6,11 @@ from datetime import UTC, datetime, timedelta
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.formal_execution import (
-    execution_slot,
     expanded_plan,
     plan_slot,
 )
 from app.domain.workbench.formal_method_generated import ReviewPhaseStep
+from app.domain.workbench.formal_recursive import PlanIndex
 from app.domain.workbench.match_requirements import digest as fingerprint
 from app.domain.workbench.method_authorization import METHOD_SCOPE_HOURS
 from app.domain.workbench.resource_permissions import ResourceRequest
@@ -63,10 +63,11 @@ def context_key(task, scope):
 
 
 def scope_slot(plan, index):
-    step = expanded_plan(plan).leaf_nodes[index].step
+    graph = PlanIndex(plan)
+    step = graph.leaves[index].step
     if isinstance(step, ReviewPhaseStep) and step.iteration:
         return step.template
-    return execution_slot(plan, index)
+    return graph.slot(index)
 
 
 def current_permission(task, plan, scope, prior, now):

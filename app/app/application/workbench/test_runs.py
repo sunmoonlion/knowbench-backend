@@ -13,7 +13,7 @@ runner 照常驱动。同一台电脑、同一个根目录一次只跑一个测�
 审批与反问还受 runner 的一小时等待上限约束（Codex 那一轮挂在沙箱里），超时按停下收尾，
 这条用例记 needs_human。
 
-清单 v2 的草稿（SDD 0046 第三节，decisions ⑭）：用例带了测试集（`data`：一张这条用例的测试
+动态方法清单的草稿：用例带了测试集（`data`：一张这条用例的测试
 运行授权与钉住的几份）就钉上、不跑第 0 步；没带的先跑第 0 步，专家提出的数据不经工作台
 去 knowbase 解析，而报成种类 `data` 的待回答问题，作者在 knowlab 确认后带着测试集回答，钉上
 接着跑。费用上限是这次请求里的（作者的钱），没有平台的每月上限。
@@ -33,7 +33,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
 from typing import Any
 
 from pydantic import ValidationError
@@ -45,10 +45,8 @@ from app.application.workbench.deliverable_check import (
     DeliverableTooLarge,
 )
 from app.application.workbench.execution_plan import (
-    current_artifacts,
     execution_for_task,
     final_results,
-    is_dynamic,
 )
 from app.application.workbench.execution_plan import (
     test_method_results as collect_method_results,
@@ -293,14 +291,74 @@ async def _remove_folder(
         await folders.remove(owner=actor, root=root, folder=run_folder(run))
 
 
-def retired_trial(run: dict) -> bool:
+def retired_trial(run: dict[str, Any]) -> bool:
     return ((run.get("request") or {}).get("manifest") or {}).get(
         "schema"
     ) == knowbots.MANIFEST_SCHEMA_V2
 
 
-def _case_budget(limit: str, cases: int) -> Decimal:
-    return (Decimal(limit) / cases).quantize(Decimal("0.000001"), rounding=ROUND_DOWN)
+def catalog_trial(run: dict[str, Any]) -> bool:
+    """Shared storage also contains formal trials. Never expose them by catalog run ID."""
+    return bool(
+        run
+        and (run.get("request") or {}).get("contract")
+        in (CONTRACT, "knowbot-test-run/v2")
+        and not retired_trial(run)
+    )
+
+
+async def save_trial(
+    repo: WorkbenchStore,
+    caller: str,
+    request: RunRequest | FormalMethodExecutionRequest,
+    case_ids: list[str],
+) -> None:
+    """Persist one admitted request and the exact order of its billable cases."""
+    formal = isinstance(request, FormalMethodExecutionRequest)
+    spec = request.execution if formal else request
+    await repo.insert_test_run(
+        {
+            "run_id": str(request.run_id),
+            "caller": caller,
+            "owner_subject": request.owner_subject,
+            "digest": request.fingerprint().removeprefix("sha256:")
+            if formal
+            else request.digest(),
+            "request": request.model_dump(mode="json", by_alias=formal),
+            "budget_limit": Decimal(spec.budget.limit),
+            "timeout_seconds": spec.timeout_seconds,
+            "max_wait_seconds": spec.max_wait_seconds,
+        },
+        [{"case_id": key, "position": index} for index, key in enumerate(case_ids)],
+    )
+
+
+async def attach_case(
+    repo: WorkbenchStore,
+    run_id: str,
+    case_id: str,
+    session: dict[str, Any],
+    task: dict[str, Any],
+    *,
+    drive: bool,
+) -> None:
+    """Bind the task and any runner command in the same locked trial transaction."""
+    sid = session["session_id"]
+    await repo.update_test_case(
+        run_id,
+        case_id,
+        project_id=session["project_id"],
+        session_id=sid,
+        task_id=task["task_id"],
+    )
+    if drive and not task.get("queued_behind"):
+        talk = await repo.get_session(sid)
+        await repo.enqueue_command(
+            session_id=sid,
+            sandbox_id=str(talk["sandbox_id"]),
+            kind="task.drive",
+            payload={"task_id": task["task_id"]},
+        )
 
 
 class KnowbotTestService:
@@ -386,7 +444,16 @@ class KnowbotTestService:
         return {} if retired_expert else await self.status(run_id)
 
     async def accept(self, request: RunRequest, *, caller: str) -> dict[str, Any]:
-        await self._users_computer(request)
+        actor = await self.repo.actor_for_subject(request.owner_subject)
+        if actor is None:
+            raise KnowbotTestNoComputer(
+                "this user has never signed in to the workbench"
+            )
+        envs = await self.repo.list_environments(owner_actor_id=actor)
+        if request.runner.select(envs) is None:
+            raise KnowbotTestNoComputer(
+                "that computer or workspace root is not the user's"
+            )
         prior = await self.repo.get_test_run(request.run_id)
         if prior is not None:
             if prior["digest"] != request.digest() or prior["caller"] != caller:
@@ -403,49 +470,13 @@ class KnowbotTestService:
             raise KnowbotInvalid("dynamic author tests are not enabled for this owner")
         _test_snapshot(request)  # Strict catalog, tools, policy and binding checks.
         # 作者自己出钱，上限是这次请求里的（SDD 0046 第三节，decisions ⑯）
-        limit = Decimal(request.budget.limit)
-        if _case_budget(request.budget.limit, len(request.cases)) <= 0:
+        if request.budget.per_case(len(request.cases)) <= 0:
             raise KnowbotInvalid("budget is too small for the number of cases")
         async with self.repo.transaction():
-            await self.repo.insert_test_run(
-                {
-                    "run_id": request.run_id,
-                    "caller": caller,
-                    "owner_subject": request.owner_subject,
-                    "digest": request.digest(),
-                    "request": request.model_dump(mode="json"),
-                    "budget_limit": limit,
-                    "timeout_seconds": request.timeout_seconds,
-                    "max_wait_seconds": request.max_wait_seconds,
-                },
-                [
-                    {"case_id": c.case_id, "position": n}
-                    for n, c in enumerate(request.cases)
-                ],
+            await save_trial(
+                self.repo, caller, request, [c.case_id for c in request.cases]
             )
         return await self.status(request.run_id)
-
-    async def _users_computer(self, request: RunRequest) -> dict[str, Any]:
-        """在作者的账号下跑：他登录过工作台，那台电脑是他接入的、那个根目录在它的白名单里。"""
-        runner = request.runner
-        actor = await self.repo.actor_for_subject(request.owner_subject)
-        if actor is None:
-            raise KnowbotTestNoComputer(
-                "this user has never signed in to the workbench"
-            )
-        env = next(
-            (
-                e
-                for e in await self.repo.list_environments(owner_actor_id=actor)
-                if str(e["id"]) == runner.environment_id
-            ),
-            None,
-        )
-        if env is None or runner.workspace_root not in list(env.get("roots") or []):
-            raise KnowbotTestNoComputer(
-                "that computer or workspace root is not the user's"
-            )
-        return env
 
     async def computers(self, subject: str) -> list[dict[str, Any]]:
         """用户接入过的电脑（SDD 0046 第三节「怎么选电脑」）：名字、系统、在线与否、白名单
@@ -476,15 +507,7 @@ class KnowbotTestService:
 
     async def status(self, run_id: str) -> dict[str, Any]:
         run = await self.repo.get_test_run(run_id)
-        if (
-            run is None
-            or retired_trial(run)
-            or (run.get("request") or {}).get("contract")
-            not in (
-                CONTRACT,
-                "knowbot-test-run/v2",
-            )
-        ):
+        if run is None or not catalog_trial(run):
             raise NotFound("no such test run", run_id=run_id)
         cases = await self.repo.list_test_cases(run_id)
         questions: list[dict[str, Any]] = []
@@ -645,15 +668,7 @@ class KnowbotTestService:
     async def outputs(self, run_id: str, case_id: str) -> dict[str, Any]:
         """一条用例跑完时取好的产出（SDD 0037）。还没跑完、这次没取、已清空的都是 404。"""
         run = await self.repo.get_test_run(run_id)
-        if (
-            run is None
-            or retired_trial(run)
-            or (run.get("request") or {}).get("contract")
-            not in (
-                CONTRACT,
-                "knowbot-test-run/v2",
-            )
-        ):
+        if run is None or not catalog_trial(run):
             raise NotFound("no such test run", run_id=run_id)
         if run.get("finished_at") and run["finished_at"] + KEEP_OUTPUTS <= self.now():
             raise NotFound("no outputs for this case", run_id=run_id, case_id=case_id)
@@ -677,9 +692,7 @@ class KnowbotTestService:
             if (
                 caller != "knowlab"
                 or run is None
-                or retired_trial(run)
-                or (run.get("request") or {}).get("contract")
-                not in (CONTRACT, "knowbot-test-run/v2")
+                or not catalog_trial(run)
                 or run["request"].get("owner_subject") != owner
                 or (decision is not None and decision.owner_subject != owner)
             ):
@@ -776,15 +789,7 @@ class KnowbotTestService:
 
     async def answer(self, run_id: str, answers: Answers) -> dict[str, Any]:
         run = await self.repo.get_test_run(run_id)
-        if (
-            run is None
-            or retired_trial(run)
-            or (run.get("request") or {}).get("contract")
-            not in (
-                CONTRACT,
-                "knowbot-test-run/v2",
-            )
-        ):
+        if run is None or not catalog_trial(run):
             raise NotFound("no such test run", run_id=run_id)
         cases = await self.repo.list_test_cases(run_id)
         open_ids = (
@@ -910,15 +915,8 @@ class KnowbotTestConductor:
         if actor is None:
             raise KnowbotTestNoComputer("this user has never signed in")
         root = runner.workspace_root
-        env = next(
-            (
-                e
-                for e in await repo.list_environments(owner_actor_id=actor)
-                if str(e["id"]) == runner.environment_id
-                and root in list(e.get("roots") or [])
-            ),
-            None,
-        )
+        environments = await repo.list_environments(owner_actor_id=actor)
+        env = runner.select(environments)
         if env is None:
             raise KnowbotTestNoComputer("the chosen computer is not the user's")
         # 每次测试一个项目，目录是工作区下这次测试自己的子目录（账 129）
@@ -944,7 +942,7 @@ class KnowbotTestConductor:
             raise KnowbotTestNoComputer("The test directory belongs to another project")
         others = tuple(
             str(e["name"])
-            for e in await repo.list_environments(owner_actor_id=actor)
+            for e in environments
             if str(e["id"]) != str(env["id"]) and link_online(e)
         )
         return Account(
@@ -988,118 +986,117 @@ class KnowbotTestConductor:
         )
 
         async with self.stores() as repo:
-            found = await repo.get_test_run(run_id)
-        if found is not None and formal_run(found):
-            await advance_formal(self, run_id)
-            return
-        async with self.stores() as repo:
             run = await repo.get_test_run(run_id)
             if run is None or run["status"] not in ACTIVE:
                 return
-            if (run["request"].get("manifest") or {}).get(
-                "schema"
-            ) == knowbots.MANIFEST_SCHEMA_V2:
-                await KnowbotTestService(
-                    repo, folders=self.folders, release_grant=self.release_grant
-                ).cancel(run_id, retired_expert=True)
+            if not formal_run(run):
+                await self._advance_catalog(repo, run)
                 return
-            now = self.now()
-            # 隔离打开时每次测试用自己的目录；没打开（电脑上的代理还不支持建目录）就在
-            # 工作区本身里跑，结果里写明没有隔离（账 129，所有者 2026-10-18 选甲）
-            folder = run_folder(run) if self.folders is not None else ""
+        await advance_formal(self, run)
+
+    async def _advance_catalog(self, repo: WorkbenchStore, run: dict[str, Any]) -> None:
+        run_id = run["run_id"]
+        if retired_trial(run):
+            await KnowbotTestService(
+                repo, folders=self.folders, release_grant=self.release_grant
+            ).cancel(run_id, retired_expert=True)
+            return
+        now = self.now()
+        # 隔离打开时每次测试用自己的目录；没打开（电脑上的代理还不支持建目录）就在
+        # 工作区本身里跑，结果里写明没有隔离（账 129，所有者 2026-10-18 选甲）
+        folder = run_folder(run) if self.folders is not None else ""
+        try:
+            request = _request(run)
+            account = await self._account(repo, folder, request)
+        except ValidationError:
+            # 10-28 前受理、跑在平台测试账号上的（没有 runner）：那条路删了（decisions ⑯）
+            await self._finish(
+                repo,
+                run,
+                status="error",
+                error="platform test runs are retired; "
+                "test again on the author's computer",
+            )
+            return
+        except KnowbotTestNoComputer as exc:
+            await self._finish(repo, run, status="error", error=exc.message)
+            return
+        if run["started_at"] is None:
+            if not account.online:
+                await self._note_blocked(repo, run, "computer_offline", now)
+                # 那台电脑不在线不开跑，免得委托落到他名下别的电脑上（账 133）；过了时限报错
+                if (now - run["created_at"]).total_seconds() > run["timeout_seconds"]:
+                    error = "the chosen computer is offline"
+                    if account.others_online:
+                        error += "; online on the user's account instead: " + ", ".join(
+                            account.others_online
+                        )
+                    await self._finish(repo, run, status="error", error=error)
+                return
             try:
-                account = await self._account(repo, folder, _request(run))
-            except ValidationError:
-                # 10-28 前受理、跑在平台测试账号上的（没有 runner）：那条路删了（decisions ⑯）
+                ready = self.folders is None or await self.folders.prepare(
+                    owner=account.actor_id,
+                    root=account.root,
+                    folder=folder,
+                )
+            except FolderRefused as exc:
                 await self._finish(
                     repo,
                     run,
                     status="error",
-                    error="platform test runs are retired; "
-                    "test again on the author's computer",
+                    error="the computer refused to prepare a clean folder: "
+                    + exc.message,
                 )
                 return
-            except KnowbotTestNoComputer as exc:
-                await self._finish(repo, run, status="error", error=exc.message)
-                return
-            if run["started_at"] is None:
-                if not account.online:
-                    await self._note_blocked(repo, run, "computer_offline", now)
-                    # 那台电脑不在线不开跑，免得委托落到他名下别的电脑上（账 133）；过了时限报错
-                    if (now - run["created_at"]).total_seconds() > run[
-                        "timeout_seconds"
-                    ]:
-                        error = "the chosen computer is offline"
-                        if account.others_online:
-                            error += (
-                                "; online on the user's account instead: "
-                                + ", ".join(account.others_online)
-                            )
-                        await self._finish(repo, run, status="error", error=error)
-                    return
-                try:
-                    ready = self.folders is None or await self.folders.prepare(
-                        owner=account.actor_id,
-                        root=account.root,
-                        folder=folder,
-                    )
-                except FolderRefused as exc:
+            if not ready:
+                await self._note_blocked(repo, run, "folder_not_ready", now)
+                # 那台电脑没法给出一个干净的目录（离线、删不掉别人的）：不开跑，下一轮再试；
+                # 等过了这次测试的时限还不行，就报错结束，不一直挂着
+                waited = (now - run["created_at"]).total_seconds()
+                if waited > run["timeout_seconds"]:
                     await self._finish(
                         repo,
                         run,
                         status="error",
-                        error="the computer refused to prepare a clean folder: "
-                        + exc.message,
+                        error="the computer could not prepare a clean folder",
                     )
-                    return
-                if not ready:
-                    await self._note_blocked(repo, run, "folder_not_ready", now)
-                    # 那台电脑没法给出一个干净的目录（离线、删不掉别人的）：不开跑，下一轮再试；
-                    # 等过了这次测试的时限还不行，就报错结束，不一直挂着
-                    waited = (now - run["created_at"]).total_seconds()
-                    if waited > run["timeout_seconds"]:
-                        await self._finish(
-                            repo,
-                            run,
-                            status="error",
-                            error="the computer could not prepare a clean folder",
+                return
+            async with repo.transaction():
+                if not await repo.update_test_run_if_active(
+                    run_id, status="running", started_at=now, blocked_reason=None
+                ):
+                    if self.folders is not None:
+                        await self.folders.remove(
+                            owner=account.actor_id, root=account.root, folder=folder
                         )
-                    return
-                async with repo.transaction():
-                    if not await repo.update_test_run_if_active(
-                        run_id, status="running", started_at=now, blocked_reason=None
-                    ):
-                        if self.folders is not None:
-                            await self.folders.remove(
-                                owner=account.actor_id, root=account.root, folder=folder
-                            )
-                        return  # 刚被取消
-                run = await repo.get_test_run(run_id)
-                assert run is not None
-            request = _request(run)
-            cases = await repo.list_test_cases(run_id)
-            current = next((c for c in cases if not c.get("result")), None)
-            waited_now = (
-                int((now - current["waiting_since"]).total_seconds())
-                if current is not None and current.get("waiting_since")
-                else 0
-            )
-            deadline = run["started_at"] + timedelta(
-                seconds=run["timeout_seconds"]
-                + int(run["waited_seconds"] or 0)
-                + waited_now
-            )
-            if current is None:
-                await self._conclude(repo, run, request, cases)
+                    return  # 刚被取消
+            started = await repo.get_test_run(run_id)
+            if started is None or started["status"] not in ACTIVE:
                 return
-            if now > deadline:
-                await self._time_out(repo, run, request, cases, account)
-                return
-            case = next(c for c in request.cases if c.case_id == current["case_id"])
-            if not current.get("task_id"):
-                await self._start_case(repo, run, request, case, len(cases), account)
-                return
-            await self._follow_case(repo, run, case, current, account)
+            run = started
+        cases = await repo.list_test_cases(run_id)
+        current = next((c for c in cases if not c.get("result")), None)
+        waited_now = (
+            int((now - current["waiting_since"]).total_seconds())
+            if current is not None and current.get("waiting_since")
+            else 0
+        )
+        deadline = run["started_at"] + timedelta(
+            seconds=run["timeout_seconds"]
+            + int(run["waited_seconds"] or 0)
+            + waited_now
+        )
+        if current is None:
+            await self._conclude(repo, run, cases)
+            return
+        if now > deadline:
+            await self._time_out(repo, run, request, cases, account)
+            return
+        case = next(c for c in request.cases if c.case_id == current["case_id"])
+        if not current.get("task_id"):
+            await self._start_case(repo, run, request, case, len(cases), account)
+            return
+        await self._follow_case(repo, run, case, current, account)
 
     async def _start_case(
         self,
@@ -1115,7 +1112,7 @@ class KnowbotTestConductor:
             if locked is None or locked["status"] not in ACTIVE:
                 return  # 刚被取消：不再开新用例
         snapshot = _test_snapshot(request)
-        per_case = _case_budget(request.budget.limit, total)
+        per_case = request.budget.per_case(total)
         if per_case <= 0:
             await self._finish(
                 repo,
@@ -1148,26 +1145,14 @@ class KnowbotTestConductor:
             pins=case_pins(case.data) if case.data else None,
             resolution=_test_planning(request, case),
         )
-        session = await repo.get_session(session_id)
         async with repo.transaction():
             # 锁住测试记录再看一次：开委托的这一会儿 knowlab 取消了（取消那头看不到这件
             # 委托），这里马上停下、交还授权，不记进用例
             locked = await repo.get_test_run(run["run_id"], for_update=True)
             cancelled = locked is None or locked["status"] not in ACTIVE
             if not cancelled:
-                if not made.get("queued_behind"):
-                    await repo.enqueue_command(
-                        session_id=session_id,
-                        sandbox_id=str(session["sandbox_id"]),
-                        kind="task.drive",
-                        payload={"task_id": made["task_id"]},
-                    )
-                await repo.update_test_case(
-                    run["run_id"],
-                    case.case_id,
-                    project_id=account.project_id,
-                    session_id=session_id,
-                    task_id=made["task_id"],
+                await attach_case(
+                    repo, run["run_id"], case.case_id, started, made, drive=True
                 )
         if cancelled:
             await _stop_case_task(repo, str(made["task_id"]), self.release_grant)
@@ -1428,14 +1413,11 @@ class KnowbotTestConductor:
         view = await ExpertDesk(repo).steps(
             str(task["id"]), owner_actor_id=account.actor_id
         )
-        if is_dynamic(task):
-            selected = (
-                await collect_method_results(repo, task)
-                if run["request"].get("contract") == "knowbot-test-run/v2"
-                else await final_results(repo, task)
-            )
-        else:
-            selected = await current_artifacts(repo, task)
+        selected = (
+            await collect_method_results(repo, task)
+            if run["request"].get("contract") == "knowbot-test-run/v2"
+            else await final_results(repo, task)
+        )
         artifacts = {name: a["content"] for name, a in selected.items()}
         result = case_result(
             case=case,
@@ -1492,54 +1474,46 @@ class KnowbotTestConductor:
             ]
             final_outputs = []
             plan_version = None
-            if is_dynamic(task):
-                deliverable, note = None, None
-                if task.get("accepted_plan_version") is not None:
-                    execution = await execution_for_task(repo, task)
-                    assert execution is not None and execution.receipt is not None
-                    plan_version = execution.receipt.version
-                    accepted = await final_results(repo, task)
-                    for (
-                        method,
-                        instance,
-                    ) in execution.receipt.proposal.final_outputs.items():
-                        artifact = accepted.get(method)
-                        result: dict[str, Any] = {
-                            "method_id": method,
-                            "instance_id": instance,
-                            "result": None,
-                            "note": "这个最终方法尚无当前有效的已验成果",
-                        }
-                        if artifact is not None:
-                            result.update(
-                                result={
-                                    "id": str(artifact["id"]),
-                                    "version": artifact["version"],
-                                    "digest": artifact["digest"],
-                                },
-                                artifact=artifact["content"],
-                                note=None,
+            if task.get("accepted_plan_version") is not None:
+                execution = await execution_for_task(repo, task)
+                assert execution is not None and execution.receipt is not None
+                plan_version = execution.receipt.version
+                accepted = await final_results(repo, task)
+                for (
+                    method,
+                    instance,
+                ) in execution.receipt.proposal.final_outputs.items():
+                    artifact = accepted.get(method)
+                    result: dict[str, Any] = {
+                        "method_id": method,
+                        "instance_id": instance,
+                        "result": None,
+                        "note": "这个最终方法尚无当前有效的已验成果",
+                    }
+                    if artifact is not None:
+                        result.update(
+                            result={
+                                "id": str(artifact["id"]),
+                                "version": artifact["version"],
+                                "digest": artifact["digest"],
+                            },
+                            artifact=artifact["content"],
+                            note=None,
+                        )
+                        if artifact.get("workspace_path"):
+                            (
+                                result["deliverable"],
+                                result["note"],
+                            ) = await self._read_deliverable(
+                                repo, task, artifact, instance
                             )
-                            if artifact.get("workspace_path"):
-                                (
-                                    result["deliverable"],
-                                    result["note"],
-                                ) = await self._read_deliverable(
-                                    repo, task, artifact, instance
-                                )
-                                if result["deliverable"] is not None and timed_out:
-                                    result["note"] = "超时收尾时取的，可能没写完"
-                        final_outputs.append(result)
-            else:
-                deliverable, note = await self._deliverable(repo, task, full)
-            if deliverable is not None and timed_out:
-                note = "超时收尾时取的，可能没写完"
+                            if result["deliverable"] is not None and timed_out:
+                                result["note"] = "超时收尾时取的，可能没写完"
+                    final_outputs.append(result)
             return case_outputs(
                 run_id=run["run_id"],
                 case_id=case.case_id,
                 steps=full,
-                deliverable=deliverable,
-                deliverable_note=note,
                 plan_version=plan_version,
                 final_outputs=final_outputs,
             )
@@ -1553,44 +1527,17 @@ class KnowbotTestConductor:
                 run_id=run["run_id"],
                 case_id=case.case_id,
                 steps=[],
-                deliverable=None,
-                deliverable_note=None,
                 error="取产出时平台出了错，这条用例的成稿与交回物没取到",
             )
-
-    async def _deliverable(
-        self, repo: WorkbenchStore, task: dict[str, Any], steps: list[dict[str, Any]]
-    ) -> tuple[dict[str, Any] | None, str | None]:
-        """只读这条用例验收时记下了路径的那份成稿（每条用例的底稿在自己那一格）；文件的修改
-        时间早于这条用例开始的不认，不是这次写的（审读 10-19 第 3 条）。"""
-        written = sorted(
-            (
-                a
-                for a in (await current_artifacts(repo, task)).values()
-                if a.get("workspace_path")
-            ),
-            key=lambda a: str(a.get("created_at") or ""),
-        )
-        if not written:
-            return None, "这条用例没有写成稿：写稿那一步没走到，或没写文件"
-        step_id = next(
-            (
-                str(s.get("step_id"))
-                for s in steps
-                if s.get("returns") == written[-1].get("name")
-            ),
-            None,
-        )
-        return await self._read_deliverable(repo, task, written[-1], step_id)
 
     async def _read_deliverable(
         self,
         repo: WorkbenchStore,
         task: dict[str, Any],
         artifact: dict[str, Any],
-        step_id: str | None,
+        step_id: str,
     ) -> tuple[dict[str, Any] | None, str | None]:
-        """One existing file-reading path for both fixed and dynamic final outputs."""
+        """Read only the file pinned to this accepted final instance."""
         path = str(artifact["workspace_path"])
         if self.reader is None:
             return None, "没有读电脑上文件的通道（会合点没配），成稿没取"
@@ -1624,7 +1571,7 @@ class KnowbotTestConductor:
             "path": path,
             "text": found.text,
             "truncated": False,
-            **({"step_id": step_id} if step_id else {}),
+            "step_id": step_id,
         }, None
 
     async def _time_out(
@@ -1680,7 +1627,6 @@ class KnowbotTestConductor:
         self,
         repo: WorkbenchStore,
         run: dict[str, Any],
-        request: RunRequest,
         cases: list[dict[str, Any]],
     ) -> None:
         statuses = [(c.get("result") or {}).get("status") for c in cases]

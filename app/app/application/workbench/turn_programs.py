@@ -12,7 +12,9 @@ from uuid import UUID, uuid4
 from app.application.workbench import skill_use
 from app.application.workbench.business_approval import (
     business_response,
+    consume_approval,
     matches_business_request,
+    record_approval,
 )
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.program_environment_requests import pinned_image
@@ -256,11 +258,12 @@ async def request(
         ) != "conversation_program" or key != program_tool_key(spec["program"]):
             raise Forbidden("Program selection changed during the request")
         args, usage = skill_use.separate_usage(spec, selected["runtime"], args)
-        prior = await repo.capability_call_by_invocation(owner, sid, invocation.key)
+        prior = await repo.call_by_key(owner, sid, invocation.key)
         if prior:
             detail = prior["detail"]
             if (
-                detail.get("invocation") != invocation.snapshot()
+                prior["origin"] != "managed"
+                or detail.get("invocation") != invocation.snapshot()
                 or (detail.get("program_turn") or {}).get("selection")
                 != spec["program"]
                 or _original_usage(detail.get("program_turn") or {}) != usage
@@ -293,7 +296,7 @@ async def request(
             ],
             subject=_subject(snap),
         )
-        iid, answer = await svc.actions.record_approval(sid, None, prompt, identity)
+        iid, answer = await record_approval(repo, sid, None, prompt, identity)
         row = await repo.add_call(
             dict(
                 id=cid,
@@ -401,14 +404,7 @@ async def decide(
         accepted = body.decision == "accept"
         snap = await check(svc, owner, call, accepted=False) if accepted else None
         ledger = Ledger(repo)
-        await ledger.respond_interaction(
-            call["interaction_id"],
-            token=body.token,
-            response=response,
-            target_state_version=body.target_state_version,
-            owner_actor_id=owner,
-            subject_digest=body.subject_digest,
-        )
+        await consume_approval(repo, owner, call, body, response)
         if snap and snap.turn:
             made = await ledger.handover(
                 HandoverRequest(

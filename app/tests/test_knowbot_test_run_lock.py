@@ -231,20 +231,30 @@ def test_case_outputs_we_return_fit_the_contract() -> None:
             },
             {"step_id": "writeup", "title": "成稿", "attempts": []},
         ],
-        deliverable={
-            "path": "底稿/成稿.md",
-            "text": "# 成稿",
-            "truncated": False,
-            "step_id": "writeup",
-        },
-        deliverable_note=None,
+        plan_version=1,
+        final_outputs=[
+            {
+                "method_id": "report",
+                "instance_id": "writeup",
+                "result": {
+                    "id": "00000000-0000-0000-0000-000000000001",
+                    "version": 1,
+                    "digest": "c" * 64,
+                },
+                "deliverable": {
+                    "path": "底稿/成稿.md",
+                    "text": "# 成稿",
+                    "truncated": False,
+                    "step_id": "writeup",
+                },
+            }
+        ],
     )
     jsonschema.validate(out, schema)
     nothing = case_outputs(
         run_id="knowlab-run-0001",
         case_id="c1",
         steps=[],
-        deliverable=None,
         deliverable_note="这条用例没有写成稿",
         error="the outputs could not be collected: RuntimeError",
     )

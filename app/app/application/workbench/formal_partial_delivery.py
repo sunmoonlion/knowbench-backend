@@ -7,8 +7,10 @@ from typing import Any
 
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import formal_conditions
-from app.application.workbench.formal_orchestration_evidence import verify_step_evidence
-from app.domain.workbench.capabilities import digest
+from app.application.workbench.formal_orchestration_evidence import (
+    matches_host_root,
+    verify_step_evidence,
+)
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_execution import (
     FormalTaskSnapshot,
@@ -67,18 +69,7 @@ async def partial_case_delivery(
         return None
     task_id, session_id = str(task["id"]), str(task["session_id"])
     root = await repo.call_by_key(owner, session_id, "task:" + task_id)
-    valid_root = (
-        root
-        and root["kind"] == "method"
-        and root["origin"] == "method"
-        and root.get("parent_call_id") is None
-        and str(root["task_id"]) == task_id
-        and str(root["session_id"]) == session_id
-        and str(root["owner_actor_id"]) == owner
-        and root["digest"] == digest(["task:" + task_id])
-        and root["detail"].get("identity_basis") == "host_task"
-        and root["detail"].get("task_id") == task_id
-    )
+    valid_root = matches_host_root(root, task)
     events = await repo.list_record_events(
         session_id=session_id, types=("method/permissionsConfirmed",)
     )

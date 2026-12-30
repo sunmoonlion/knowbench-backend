@@ -6,8 +6,8 @@ from app.domain.workbench.formal_execution import (
     host_snapshot,
     plan_slot,
     recursive_plan,
+    step_source,
 )
-from app.domain.workbench.ordinary_expert import ConsumerPlan
 
 
 def _remaining(task):
@@ -25,11 +25,7 @@ def _remaining(task):
     for node in leaves[cursor:]:
         method = methods[node.reference]
         slot = plan_slot(node.path, nested=nested)
-        source = (
-            snapshot.execution_source(method, slot)
-            if isinstance(snapshot, ConsumerPlan)
-            else snapshot.execution_source(method)
-        )
+        source = step_source(snapshot, method, slot)
         yield slot, " / ".join(node.path), source
 
 

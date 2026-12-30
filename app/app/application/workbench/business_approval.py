@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench.ledger import Ledger
 from app.application.workbench.tool_registry import registered_call
 from app.domain.workbench.call_approval import action_digest
 from app.domain.workbench.capabilities import ActionDecision, CapabilityError, tool_key
@@ -15,6 +17,7 @@ from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.native_approval import approval_options, business_subject
 from app.domain.workbench.script_pricing import script_preview_matches
 from app.domain.workbench.skill_execution import public_call
+from app.domain.workbench.states import WaitingReason
 from app.domain.workbench.tokens import token_hash
 from app.domain.workbench.tool_operations import OperationCatalog, reviewed_zero_cost
 
@@ -217,6 +220,102 @@ async def business_response(
     }
 
 
+async def record_approval(
+    repo: WorkbenchStore,
+    session_id: str,
+    binding: dict[str, Any] | None,
+    prompt: InteractionPrompt,
+    identity: str,
+) -> tuple[str, str]:
+    ttl = timedelta(minutes=15)
+    if binding:
+        opened = await Ledger(repo).open_interaction(
+            binding["task_id"],
+            attempt_id=binding["attempt_id"],
+            kind="tool_approval",
+            prompt=prompt,
+            subject_digest=identity,
+            waiting_reason=WaitingReason.APPROVAL,
+            ttl=ttl,
+        )
+        return opened["interaction_id"], opened["token"]
+
+    token = secrets.token_urlsafe(32)
+    content = prompt.model_dump()
+    iid = await repo.insert_interaction(
+        session_id=session_id,
+        task_id=None,
+        attempt_id=None,
+        kind="tool_approval",
+        prompt=content,
+        subject_digest=identity,
+        token=token,
+        target_state_version=None,
+        expires_at=datetime.now(UTC) + ttl,
+    )
+    await repo.append_event(
+        session_id=session_id,
+        kind="approval",
+        event_type="interaction/opened",
+        payload={
+            "interaction_id": iid,
+            "kind": "tool_approval",
+            "token": token,
+            "subject_digest": identity,
+            "subject": prompt.subject,
+            "prompt": content,
+        },
+    )
+    return iid, token
+
+
+async def consume_approval(
+    repo: WorkbenchStore,
+    owner: str,
+    call: dict[str, Any],
+    body: ActionDecision,
+    response: dict[str, Any],
+) -> dict[str, Any]:
+    """Consume the locked decision after the caller has rechecked its authority."""
+    return await Ledger(repo).respond_interaction(
+        call["interaction_id"],
+        token=body.token,
+        response=response,
+        target_state_version=body.target_state_version,
+        owner_actor_id=owner,
+        subject_digest=body.subject_digest,
+    )
+
+
+def tool_subject(call_id: str, intent: dict[str, Any]) -> dict[str, Any]:
+    """Show the same approved arguments and operation scope for each managed tool."""
+    subject = {
+        "approval_kind": "business",
+        "capability_call_id": call_id,
+        "connection": intent["connection_name"],
+        "account": intent["account_label"],
+        "purpose": intent["purpose"],
+        "tool": intent["tool"]["name"],
+        "arguments": intent["arguments"],
+    }
+    if operation := intent.get("operation"):
+        subject["operation"] = {
+            key: operation[key]
+            for key in ("capability_ref", "version", "operation", "effect", "resources")
+        }
+    return subject
+
+
+def tool_choices(*, offer_read: bool = False) -> list[dict[str, str]]:
+    choices = [{"value": "accept", "label": "仅允许这次"}]
+    if offer_read:
+        choices.append(
+            {"value": "accept_read_scope", "label": "在所示范围和期限内允许重复读取"}
+        )
+    choices.append({"value": "decline", "label": "拒绝"})
+    return choices
+
+
 def action_prompt(call_id: str, intent: dict[str, Any]) -> InteractionPrompt:
     operation = intent.get("operation", {})
     return InteractionPrompt(
@@ -226,26 +325,11 @@ def action_prompt(call_id: str, intent: dict[str, Any]) -> InteractionPrompt:
         question="请核对技能、脚本和输入。本次在隔离云端容器执行，不读取本地项目、不连接网络。"
         if intent.get("execution_kind") == "skill_script"
         else "请核对账号、操作和完整参数。连接成功并不表示批准本次操作。",
-        options=[
-            {"value": "accept", "label": "仅允许这次"},
-            *(
-                [
-                    {
-                        "value": "accept_read_scope",
-                        "label": "在所示范围和期限内允许重复读取",
-                    }
-                ]
-                if intent.get("read_offer_key")
-                else []
-            ),
-            {"value": "decline", "label": "拒绝"},
-        ],
+        options=tool_choices(offer_read=bool(intent.get("read_offer_key"))),
         subject={
-            "approval_kind": "business",
+            **tool_subject(call_id, intent),
             "threadId": intent["invocation"]["thread_id"],
             "turnId": intent["invocation"]["turn_id"],
-            "capability_call_id": call_id,
-            "purpose": intent["purpose"],
             **(
                 {"read_until": intent["read_offer_until"]}
                 if intent.get("read_offer_key")
@@ -266,26 +350,6 @@ def action_prompt(call_id: str, intent: dict[str, Any]) -> InteractionPrompt:
                 if "data_transfer" in operation
                 else {}
             ),
-            "connection": intent["connection_name"],
             "connection_revision": intent["revision"],
-            "account": intent["account_label"],
-            "tool": intent["tool"]["name"],
-            "arguments": intent["arguments"],
-            **(
-                {
-                    "operation": {
-                        key: operation[key]
-                        for key in (
-                            "capability_ref",
-                            "version",
-                            "operation",
-                            "effect",
-                            "resources",
-                        )
-                    }
-                }
-                if operation
-                else {}
-            ),
         },
     )

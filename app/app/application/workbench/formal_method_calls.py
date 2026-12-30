@@ -8,14 +8,20 @@ compose another method or to retry an uncertain external action.
 from __future__ import annotations
 
 import logging
-import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from app.application.workbench.business_approval import (
+    business_response,
+    consume_approval,
+    record_approval,
+    tool_choices,
+    tool_subject,
+)
 from app.application.workbench.call_policy import authorize_operation
+from app.application.workbench.calls import add_managed_call
 from app.application.workbench.formal_method_catalog import FormalMethodCatalog
-from app.application.workbench.ledger import Ledger
 from app.application.workbench.tool_invocation import verify_tool_invocation
 from app.domain.workbench.capabilities import ActionDecision, CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict, NotFound
@@ -286,47 +292,19 @@ class FormalMethodCalls:
             )
             frozen = resolved.frozen
             identity = model_intent_digest(intent)
-            token = secrets.token_urlsafe(32)
             prompt = InteractionPrompt(
                 title="确认调用正式工具方法",
                 question="请核对方法版本、账号、用途、资源范围和完整输入。仅允许本次操作，不授予组合、派生或继续委派权限。",
-                options=[
-                    {"value": "accept", "label": "仅允许这次"},
-                    {"value": "decline", "label": "拒绝"},
-                ],
+                options=tool_choices(),
                 subject={
-                    "approval_kind": "business",
-                    "capability_call_id": child_id,
+                    **tool_subject(child_id, intent),
                     "method_call_id": root_id,
                     "reference": frozen.reference.model_dump(mode="json"),
                     "title": frozen.draft.definition.capability_declaration.title,
-                    "connection": intent["connection_name"],
-                    "account": intent["account_label"],
-                    "purpose": intent["purpose"],
-                    "tool": intent["tool"]["name"],
-                    "arguments": body.values,
-                    "operation": {
-                        k: intent["operation"][k]
-                        for k in (
-                            "capability_ref",
-                            "version",
-                            "operation",
-                            "effect",
-                            "resources",
-                        )
-                    },
                 },
             )
-            interaction_id = await self.repo.insert_interaction(
-                session_id=session_id,
-                task_id=None,
-                attempt_id=None,
-                kind="tool_approval",
-                prompt=prompt.model_dump(),
-                subject_digest=identity,
-                token=token,
-                target_state_version=None,
-                expires_at=datetime.now(UTC) + timedelta(minutes=15),
+            interaction_id, token = await record_approval(
+                self.repo, session_id, None, prompt, identity
             )
             root = await self.repo.add_call(
                 {
@@ -350,40 +328,21 @@ class FormalMethodCalls:
             )
             if root["id"] != root_id:
                 raise IdempotencyConflict("Concurrent formal request changed")
-            child = await self.repo.add_call(
-                {
-                    "id": child_id,
-                    "owner_actor_id": owner,
-                    "session_id": session_id,
-                    "kind": "tool",
-                    "origin": "managed",
-                    "call_key": root_id + ":direct",
-                    "parent_call_id": root_id,
-                    "registration_id": resolved.registration.tool_id,
-                    "registration_digest": resolved.registration.descriptor_digest,
-                    "source_asset_id": intent["source_asset_id"],
-                    "connection_id": intent["connection_id"],
-                    "interaction_id": interaction_id,
-                    "digest": identity,
-                    "status": "awaiting_approval",
-                    "detail": {**intent, "approval_token": token},
-                }
+            child = await add_managed_call(
+                self.repo,
+                owner,
+                session_id,
+                resolved.registration,
+                call_id=child_id,
+                key=root_id + ":direct",
+                parent_call_id=root_id,
+                interaction_id=interaction_id,
+                identity=identity,
+                status="awaiting_approval",
+                detail={**intent, "approval_token": token},
             )
             if child["id"] != child_id:
                 raise IdempotencyConflict("Concurrent formal dispatch changed")
-            await self.repo.append_event(
-                session_id=session_id,
-                kind="approval",
-                event_type="interaction/opened",
-                payload={
-                    "interaction_id": interaction_id,
-                    "kind": "tool_approval",
-                    "token": token,
-                    "subject_digest": identity,
-                    "subject": prompt.subject,
-                    "prompt": prompt.model_dump(),
-                },
-            )
             return await self._project(owner, session_id, root)
 
     def _check_pair(self, owner, session_id, root, child):
@@ -605,8 +564,6 @@ class FormalMethodCalls:
                 raise Forbidden("Formal action has no matching method invocation")
             child = await self.repo.capability_call(owner, child_call_id, lock=True)
             frozen = self._check_pair(owner, session_id, root, child)
-            from app.application.workbench.business_approval import business_response
-
             response = await business_response(self.repo, owner, child, body)
             if response is None:
                 return await self._project(owner, session_id, root)
@@ -638,28 +595,12 @@ class FormalMethodCalls:
                     raise CapabilityError(
                         "Formal method or current authority changed; this approval cannot dispatch it"
                     )
-            await Ledger(self.repo).respond_interaction(
-                child["interaction_id"],
-                token=body.token,
-                response=response,
-                target_state_version=body.target_state_version,
-                owner_actor_id=owner,
-                subject_digest=body.subject_digest,
-            )
+            await consume_approval(self.repo, owner, child, body, response)
             if resolved:
                 intent = await self._authorize(owner, root, child, frozen)
-            await self.repo.update_call(
-                owner,
-                child_call_id,
-                "pending_dispatch" if resolved else "declined",
-                intent,
-            )
-            await self.repo.update_call_status(
-                owner,
-                root["id"],
-                child["id"],
-                "pending_dispatch" if resolved else "declined",
-            )
+            status = "pending_dispatch" if resolved else "declined"
+            await self.repo.update_call(owner, child_call_id, status, intent)
+            await self.repo.update_call_status(owner, root["id"], child["id"], status)
         if resolved:
             await self.capabilities.delivery.dispatch_approved(owner, child_call_id)
         return await self.status(

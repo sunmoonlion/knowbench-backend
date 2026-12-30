@@ -8,8 +8,8 @@ from sqlalchemy import text
 from test_formal_execution_db import approve, status
 from test_workbench_ledger_db import db as db  # noqa: F401
 
-from app.application.workbench.formal_orchestration_evidence import (
-    collect_plan_evidence,
+from app.application.workbench.formal_evidence import (
+    collect_case_evidence,
 )
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -30,7 +30,7 @@ async def completed_unsealed(db):
         assert run["status"] == "running"
         assert len(rows) == 1 and rows[0]["result"]["outcome"] == "succeeded"
         result = rows[0]["result"]
-        evidence = await collect_plan_evidence(
+        evidence = await collect_case_evidence(
             repo, ctx.request, ctx.request.execution.suite.cases[0], 1, result
         )
         assert evidence["validated"], evidence["errors"]
@@ -106,7 +106,7 @@ async def test_sealing_rejects_tampered_persisted_plan_facts(db, change):
                         "changed@example.test"
                     )
                 await repo.update_attempt(str(target["id"]), refs=refs)
-        evidence = await collect_plan_evidence(
+        evidence = await collect_case_evidence(
             repo, ctx.request, ctx.request.execution.suite.cases[0], 1, ctx.result
         )
         assert not evidence["validated"] and evidence["errors"]

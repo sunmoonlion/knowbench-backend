@@ -6,14 +6,14 @@ from app.domain.workbench.formal_execution import (
     FormalTaskSnapshot,
     dependency_for_step,
     direct_procedure,
-    execution_slot,
-    execution_steps,
-    expanded_plan,
-    recursive_plan,
+    host_snapshot,
+    step_source,
     validate_values,
 )
 from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.formal_method_execution_generated import bounded_json
+from app.domain.workbench.formal_recursive import TREE_ADAPTER, PlanIndex
+from app.domain.workbench.ordinary_expert import ConsumerPlan
 
 
 def check_host_inputs(snapshot: FormalTaskSnapshot) -> None:
@@ -56,11 +56,7 @@ def host_intent_digest(intent: dict) -> str:
 
 
 def validate_host_call(task: dict, attempt: dict, call: dict) -> FormalMethodSource:
-    from app.domain.workbench.formal_execution import host_snapshot
-
     snapshot = host_snapshot(task)
-    from app.domain.workbench.formal_execution import FormalTaskSnapshot
-
     if isinstance(snapshot, FormalTaskSnapshot) and snapshot.program_excerpt:
         from app.domain.workbench.formal_model import validate_model_call
 
@@ -77,19 +73,18 @@ def validate_host_call(task: dict, attempt: dict, call: dict) -> FormalMethodSou
         digest(snapshot.arguments),
     )
     if snapshot.dependencies:
-        steps = execution_steps(snapshot)
+        graph = PlanIndex(snapshot)
         index = refs.get("step_index")
-        if not isinstance(index, int) or not 0 <= index < len(steps):
+        if type(index) is not int or not 0 <= index < len(graph.leaves):
             raise CapabilityError("Formal step index is invalid")
-        step = steps[index]
-        frozen = dependency_for_step(snapshot, step)
-        from app.domain.workbench.ordinary_expert import ConsumerPlan
-
-        slot = execution_slot(snapshot, index)
-        source = (
-            snapshot.execution_source(frozen, slot)
-            if isinstance(snapshot, ConsumerPlan)
-            else snapshot.execution_source(frozen)
+        node = graph.leaves[index]
+        frozen = dependency_for_step(snapshot, node.step)
+        slot = graph.slot(index)
+        source = step_source(snapshot, frozen, slot)
+        parent_id = (
+            graph.nodes[node.parent_path].reference.method_id
+            if graph.nested and node.parent_path
+            else snapshot.method_id
         )
         method_id = str(frozen.reference.method_id)
         arguments_digest = refs.get("arguments_digest")
@@ -98,30 +93,14 @@ def validate_host_call(task: dict, attempt: dict, call: dict) -> FormalMethodSou
             or refs.get("slot") != slot
             or refs.get("reference") != frozen.reference.model_dump(mode="json")
             or host.get("reference") != refs["reference"]
-            or host.get("parent_method_id")
-            != (
-                str(
-                    next(
-                        n.reference.method_id
-                        for n in expanded_plan(snapshot).nodes
-                        if n.path
-                        == expanded_plan(snapshot).leaf_nodes[index].parent_path
-                    )
-                )
-                if recursive_plan(snapshot)
-                and expanded_plan(snapshot).leaf_nodes[index].parent_path
-                else str(snapshot.method_id)
-            )
+            or host.get("parent_method_id") != str(parent_id)
             or host.get("method_call_id") != refs.get("method_call_id")
             or str(call.get("parent_call_id")) != refs.get("method_call_id")
             or host.get("inputs_digest") != arguments_digest
             or not arguments_digest
         ):
             raise CapabilityError("Formal dependency invocation changed")
-        if recursive_plan(snapshot):
-            from app.domain.workbench.formal_recursive import TREE_ADAPTER
-
-            node = expanded_plan(snapshot).leaf_nodes[index]
+        if graph.nested:
             if (
                 refs.get("path") != list(node.path)
                 or host.get("path") != list(node.path)
@@ -131,8 +110,6 @@ def validate_host_call(task: dict, attempt: dict, call: dict) -> FormalMethodSou
                 or host.get("root_method_call_id") != refs.get("root_method_call_id")
             ):
                 raise CapabilityError("Formal recursive call path changed")
-
-    from app.domain.workbench.ordinary_expert import ConsumerPlan
 
     origin = (
         snapshot.identity()
@@ -160,7 +137,6 @@ def validate_host_call(task: dict, attempt: dict, call: dict) -> FormalMethodSou
         or host.get("slot") != slot
         or any(host.get(k) != v for k, v in origin.items())
         or host.get("method_id") != method_id
-        or source is None
         or host.get("source_digest") != source.fingerprint()
         or digest(call["detail"].get("arguments")) != arguments_digest
         or call.get("call_key") != host_call_key(str(task["id"]), slot)

@@ -8,10 +8,18 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from datetime import UTC, datetime
+from typing import Any, Literal, NamedTuple
 
+from app.application.workbench.business_approval import (
+    business_response,
+    consume_approval,
+    record_approval,
+    tool_choices,
+    tool_subject,
+)
 from app.application.workbench.call_policy import authorize_operation
+from app.application.workbench.calls import add_managed_call
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_calls import root_call
 from app.application.workbench.program_environment_requests import pinned_image
@@ -32,7 +40,7 @@ from app.domain.workbench.formal_execution import (
     expanded_plan,
     host_snapshot,
     probe_procedure,
-    recursive_plan,
+    step_source,
     validate_values,
 )
 from app.domain.workbench.formal_host import (
@@ -53,6 +61,7 @@ from app.domain.workbench.formal_model import (
     model_intent_digest,
     probe_context,
 )
+from app.domain.workbench.formal_recursive import dependency_identity
 from app.domain.workbench.incubation_tools import TaskGrants
 from app.domain.workbench.method_authorization import (
     MethodAuthorization,
@@ -66,13 +75,20 @@ from app.domain.workbench.ordinary_expert import ConsumerPlan
 from app.domain.workbench.program_execution import admit_program_input
 from app.domain.workbench.program_extraction import program_arguments
 from app.domain.workbench.skill_execution import public_call
-from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
+from app.domain.workbench.states import AttemptState, TaskState
 
 
 def _driver(snapshot: FormalTaskSnapshot | ConsumerPlan) -> Literal["host", "model"]:
     return (
         snapshot.driver if isinstance(snapshot, FormalTaskSnapshot) else snapshot.caller
     )
+
+
+class _LockedStep(NamedTuple):
+    task: dict
+    attempt: dict
+    snapshot: FormalTaskSnapshot | ConsumerPlan
+    slot: str
 
 
 @dataclass(frozen=True)
@@ -110,6 +126,56 @@ class HostContext:
         )
 
 
+def _host_prompt(
+    call_id: str, context: HostContext, basis: dict[str, Any], reason: str | None
+) -> InteractionPrompt:
+    intent = context.intent
+    quote = intent.get("script_quote")
+    model_quote = intent.get("instruction_quote")
+    operation = context.operation
+    subject = tool_subject(call_id, intent)
+    subject.update(basis, approval_reason=reason)
+    for field in ("registered_source", "program_files"):
+        if field in intent:
+            subject[field] = intent[field]
+    if context.artifact_read:
+        subject["artifact_read"] = context.artifact_read
+    if model_quote:
+        subject.update(
+            instruction_quote=model_quote, data_transfer=operation["data_transfer"]
+        )
+    if quote:
+        subject.update(
+            script_quote=quote,
+            data_transfer=context.access["requirement"]["data_transfer"],
+        )
+    return InteractionPrompt(
+        title="确认本步骤的模型外发与费用"
+        if model_quote
+        else "批准隔离脚本及费用"
+        if quote
+        else "确认正式方法的外部操作",
+        question=(
+            f"将所示输入和本方法指令发至 {operation['data_transfer']['destination']}，由 {model_quote['provider']} 的 {model_quote['model']} 处理一次，费用上限 {model_quote['maximum']} {model_quote['currency']}。"
+            if model_quote
+            else (
+                "仅扣隔离模拟账户，不发生真实收付款。"
+                if quote["payment"] == "simulation"
+                else ""
+            )
+            + f"在 {quote['environment']} 执行本次脚本。容器每运行一秒收取 {quote['per_container_second']} {quote['currency']}，本次根预算最多预留 {quote['maximum']} {quote['currency']}。启动前免费，失败或取消按已运行时间结算。"
+            if quote
+            else "请核对产物版本、输出字段、用途和接收方法链。批准即允许沿所示调用链仅传递这些字段，并执行这一次操作。"
+            if context.artifact_read and "return_to" not in context.artifact_read
+            else "请核对来源任务、产物版本、字段与接收入口。批准即允许本次方法读取所示字段并把结果返回给该入口。"
+            if context.artifact_read
+            else "请核对本次账号、用途、资源范围和完整参数。仅批准这一次操作，不授予委派或后续操作权限。"
+        ),
+        options=tool_choices(),
+        subject=subject,
+    )
+
+
 class FormalHostCalls:
     def __init__(self, capabilities):
         self.capabilities = capabilities
@@ -127,9 +193,7 @@ class FormalHostCalls:
     ) -> HostContext:
         current = await self._resolve(
             owner,
-            task_id,
-            attempt_id,
-            caller=caller,
+            await self._lock_step(owner, task_id, attempt_id, caller),
             grants=grants,
             extraction_event=extraction_event,
             discovery=False,
@@ -143,9 +207,7 @@ class FormalHostCalls:
     ) -> ProbeTarget:
         current = await self._resolve(
             owner,
-            task_id,
-            attempt_id,
-            caller="model",
+            await self._lock_step(owner, task_id, attempt_id, "model"),
             grants=None,
             extraction_event=None,
             discovery=True,
@@ -159,17 +221,13 @@ class FormalHostCalls:
             current.intent.get("registered_source"),
         )
 
-    async def _resolve(
+    async def _lock_step(
         self,
         owner: str,
         task_id: str,
         attempt_id: str,
-        *,
         caller: Literal["host", "model"],
-        grants: TaskGrants | None,
-        extraction_event: dict[str, Any] | None,
-        discovery: bool,
-    ) -> HostContext | ProbeTarget:
+    ) -> _LockedStep:
         """Caller owns a transaction; lock the authoritative Task before its work."""
         task = await self.repo.get_task(task_id, owner_actor_id=owner, for_update=True)
         try:
@@ -181,21 +239,61 @@ class FormalHostCalls:
                 "Formal execution caller differs from its admitted test"
             )
         attempt = await self.repo.get_attempt(attempt_id, for_update=True)
+        slot = (
+            execution_slot(snapshot, int(task["current_step"]))
+            if snapshot.dependencies
+            else "direct"
+        )
         refs = attempt.get("refs") or {}
+        if (
+            str(attempt["task_id"]) != task_id
+            or str(task.get("active_attempt_id")) != attempt_id
+            or refs.get("kind")
+            != (
+                "formal_orchestration_step"
+                if snapshot.dependencies
+                else "formal_method"
+            )
+            or refs.get("snapshot_digest") != task["pack_digest"]
+            or refs.get("slot") != slot
+        ):
+            raise CapabilityError("Formal host Attempt no longer owns the operation")
+        return _LockedStep(task, attempt, snapshot, slot)
+
+    async def _resolve(
+        self,
+        owner: str,
+        work: _LockedStep,
+        *,
+        grants: TaskGrants | None,
+        extraction_event: dict[str, Any] | None,
+        discovery: bool,
+    ) -> HostContext | ProbeTarget:
+        task, attempt, snapshot, slot = work
+        task_id, attempt_id = str(task["id"]), str(attempt["id"])
+        caller = _driver(snapshot)
+        refs = attempt.get("refs") or {}
+        if (
+            attempt["status"] not in (AttemptState.CREATED, AttemptState.RUNNING)
+            or refs.get("permission_revocation")
+            or task["state"] not in (TaskState.RUNNING, TaskState.WAITING)
+            or task.get("cancel_requested_at")
+        ):
+            raise CapabilityError("Formal host Attempt no longer owns the operation")
         step = frozen = child = None
         scopes = None
-        draft, arguments, slot = snapshot.draft, snapshot.arguments, "direct"
+        draft, arguments = snapshot.draft, snapshot.arguments
         if snapshot.dependencies:
             from app.application.workbench.formal_orchestration import resolve_plan
             from app.application.workbench.formal_orchestration_execution import (
                 step_call_key,
                 step_context,
-                step_identity,
             )
 
             if caller != "host":
                 raise CapabilityError("Formal orchestration cannot use a model probe")
-            _, step, frozen, arguments = await step_context(self.repo, task, attempt)
+            resolved = await step_context(self.repo, task, attempt)
+            step, frozen, arguments = resolved.step, resolved.method, resolved.inputs
             if isinstance(snapshot, ConsumerPlan):
                 from app.application.workbench.ordinary_expert_execution import (
                     check_execution,
@@ -224,17 +322,13 @@ class FormalHostCalls:
                     or tuple(bindings) != snapshot.bindings
                 ):
                     raise CapabilityError("Formal dependency admission changed")
-            draft, slot = (
-                frozen.draft,
-                execution_slot(snapshot, int(task["current_step"])),
-            )
-            if recursive_plan(snapshot):
+            draft = frozen.draft
+            if resolved.nested_call is not None:
                 from app.application.workbench.formal_recursive_runtime import (
                     execution_scopes,
-                    resolve_leaf,
                 )
 
-                child, _, _, _ = await resolve_leaf(self.repo, task, snapshot)
+                child = resolved.nested_call
                 scopes = await execution_scopes(self.repo, task, snapshot)
             else:
                 child = await self.repo.call_by_key(
@@ -243,7 +337,7 @@ class FormalHostCalls:
                 root = await self.repo.call_by_key(
                     owner, str(task["session_id"]), "task:" + task_id
                 )
-                identity = step_identity(task, step, int(task["current_step"]))
+                identity = dependency_identity(task, step, int(task["current_step"]))
                 if (
                     child is None
                     or root is None
@@ -255,19 +349,6 @@ class FormalHostCalls:
                     raise CapabilityError(
                         "Formal child method differs from its host plan"
                     )
-        if (
-            str(attempt["task_id"]) != task_id
-            or str(task.get("active_attempt_id")) != attempt_id
-            or attempt["status"] not in (AttemptState.CREATED, AttemptState.RUNNING)
-            or refs.get("kind")
-            != ("formal_orchestration_step" if step else "formal_method")
-            or refs.get("snapshot_digest") != task["pack_digest"]
-            or refs.get("slot") != slot
-            or refs.get("permission_revocation")
-            or task["state"] not in (TaskState.RUNNING, TaskState.WAITING)
-            or task.get("cancel_requested_at")
-        ):
-            raise CapabilityError("Formal host Attempt no longer owns the operation")
         session_id = str(task["session_id"])
         session = await self.repo.get_session(session_id, owner_actor_id=owner)
         if (
@@ -292,15 +373,7 @@ class FormalHostCalls:
                 "case_id": snapshot.case_id,
                 "repetition": snapshot.repetition,
             }
-        source = (
-            (
-                snapshot.execution_source(frozen, slot)
-                if isinstance(snapshot, ConsumerPlan)
-                else snapshot.execution_source(frozen)
-            )
-            if frozen
-            else draft.source
-        )
+        source = step_source(snapshot, frozen, slot) if frozen else draft.source
         if source is None:
             raise CapabilityError("Formal action has no licensed source")
         require_open_protocol(source.kind)
@@ -742,50 +815,21 @@ class FormalHostCalls:
             )
         )
         async with self.repo.transaction():
-            task = await self.repo.get_task(
-                task_id, owner_actor_id=owner, for_update=True
+            work = await self._lock_step(
+                owner, task_id, attempt_id, "model" if model is not None else "host"
             )
-            attempt = await self.repo.get_attempt(attempt_id, for_update=True)
-            snapshot = host_snapshot(task)
-            caller = "model" if model is not None else "host"
-            if _driver(snapshot) != caller:
-                raise CapabilityError("This test requires its own caller entry")
-            slot = (
-                execution_slot(snapshot, int(task["current_step"]))
-                if snapshot.dependencies
-                else "direct"
-            )
+            task, attempt, snapshot, slot = work
             key = (
                 model_call_key(task_id)
                 if model is not None
                 else host_call_key(task_id, slot)
             )
-            refs = attempt.get("refs") or {}
-            if (
-                str(attempt["task_id"]) != task_id
-                or str(task.get("active_attempt_id")) != attempt_id
-                or refs.get("kind")
-                != (
-                    "formal_orchestration_step"
-                    if snapshot.dependencies
-                    else "formal_method"
-                )
-                or refs.get("slot") != slot
-                or refs.get("snapshot_digest") != task.get("pack_digest")
-            ):
-                raise CapabilityError(
-                    "Formal host Attempt no longer owns the operation"
-                )
             await self.repo.recover_calls(owner, str(task["session_id"]))
             existing = await self.repo.call_by_key(owner, str(task["session_id"]), key)
             if existing:
                 # Returning persisted facts does not require renewed authority.
                 # It must never create another operation after source revocation,
                 # expiry, an uncertain dispatch, or an Attempt replacement.
-                try:
-                    host_snapshot(task)
-                except ValueError as exc:
-                    raise CapabilityError("Formal execution snapshot changed") from exc
                 host = probe_context(existing["detail"])
                 if (
                     existing["origin"] != "managed"
@@ -835,14 +879,15 @@ class FormalHostCalls:
                 if model is None:
                     raise ScheduleChanged()
                 raise CapabilityError("The owner paused this execution")
-            context = await self.context(
+            context = await self._resolve(
                 owner,
-                task_id,
-                attempt_id,
-                caller=caller,
+                work,
                 grants=grants,
                 extraction_event=model.get("extraction_event") if model else None,
+                discovery=False,
             )
+            if not isinstance(context, HostContext):
+                raise CapabilityError("A discovery cannot authorize execution")
             if model is not None:
                 from app.application.workbench.formal_model_calls import (
                     bind_model_intent,
@@ -850,15 +895,6 @@ class FormalHostCalls:
 
                 bind_model_intent(context, model)
             session_id = str(context.task["session_id"])
-            await self.repo.recover_calls(owner, session_id)
-            existing = await self.repo.call_by_key(owner, session_id, key)
-            if existing:
-                if (
-                    existing["digest"] != context.identity
-                    or existing["origin"] != "managed"
-                ):
-                    raise Forbidden("Host logical action was reused for different work")
-                return public_call(existing)
             if context.task["state"] != TaskState.RUNNING or context.task.get(
                 "active_interaction_id"
             ):
@@ -876,10 +912,6 @@ class FormalHostCalls:
                     "Formal action already has an authorization history"
                 )
             call_id = str(uuid.uuid4())
-            operation = context.operation
-            quote = context.intent.get("script_quote")
-            model_quote = context.intent.get("instruction_quote")
-            approved_dispatch = None
             from app.application.workbench.business_actions import (
                 decision_basis,
                 dispatch_decision,
@@ -888,37 +920,49 @@ class FormalHostCalls:
             approval_ref, approval_reason = await dispatch_decision(
                 self.repo, snapshot, context
             )
-            if model is None and approval_ref:
+            immediate = model is None and bool(approval_ref)
+            identity = context.identity
+            detail = dict(context.intent)
+            iid = None
+            if immediate:
                 from app.application.workbench.approved_dispatch import check_control
 
                 await check_control(
                     self.repo, owner, {"task_id": task_id, "attempt_id": attempt_id}
                 )
-                call = await self.repo.add_call(
-                    {
-                        "id": call_id,
-                        "owner_actor_id": owner,
-                        "session_id": session_id,
-                        "task_id": task_id,
-                        "attempt_id": attempt_id,
-                        "parent_call_id": context.method_call["id"]
-                        if context.method_call
-                        else root["id"],
-                        "kind": "tool",
-                        "origin": "managed",
-                        "call_key": key,
-                        "registration_id": context.registration.tool_id,
-                        "registration_digest": context.registration.descriptor_digest,
-                        "source_asset_id": context.intent["source_asset_id"],
-                        "connection_id": context.intent["connection_id"],
-                        "interaction_id": None,
-                        "digest": context.identity,
-                        "status": "dispatching",
-                        "detail": dict(context.intent),
-                    }
+            else:
+                prompt = _host_prompt(
+                    call_id, context, decision_basis(snapshot, context), approval_reason
                 )
-                if call["id"] != call_id:
-                    raise CapabilityError("Formal action was concurrently created")
+                iid, detail["approval_token"] = await record_approval(
+                    self.repo,
+                    session_id,
+                    {"task_id": task_id, "attempt_id": attempt_id},
+                    prompt,
+                    identity,
+                )
+            call = await add_managed_call(
+                self.repo,
+                owner,
+                session_id,
+                context.registration,
+                call_id=call_id,
+                key=key,
+                task_id=task_id,
+                attempt_id=attempt_id,
+                parent_call_id=(context.method_call or root)["id"],
+                identity=identity,
+                detail=detail,
+                interaction_id=iid,
+                status="dispatching" if immediate else "awaiting_approval",
+            )
+            if call["id"] != call_id:
+                raise CapabilityError("Formal action was concurrently created")
+            refs = {
+                **(context.attempt.get("refs") or {}),
+                "capability_call_id": call_id,
+            }
+            if immediate:
                 intent = await self.authorize(
                     owner, call, context, approval_ref=approval_ref
                 )
@@ -927,166 +971,24 @@ class FormalHostCalls:
                     from app.application.workbench.script_budget import reserve
 
                     await reserve(self.repo, owner, call_id, intent["script_quote"])
-                extra_refs: dict[str, Any] = {
-                    "capability_call_id": call_id,
-                    "business_approval_ref": approval_ref,
-                }
-                await self.repo.update_attempt(
-                    attempt_id,
-                    refs={**(context.attempt.get("refs") or {}), **extra_refs},
-                )
+                refs["business_approval_ref"] = approval_ref
                 call = {
                     **call,
                     "detail": intent,
                     "dispatch_revision": task["control_revision"],
                 }
-                approved_dispatch = (call, context.asset, intent, context.knowbase_read)
-            else:
-                opened = await Ledger(self.repo).open_interaction(
-                    task_id,
-                    attempt_id=attempt_id,
-                    kind="tool_approval",
-                    waiting_reason=WaitingReason.APPROVAL,
-                    subject_digest=context.identity,
-                    ttl=timedelta(minutes=15),
-                    prompt=InteractionPrompt(
-                        title="确认本步骤的模型外发与费用"
-                        if model_quote
-                        else "批准隔离脚本及费用"
-                        if quote
-                        else "确认正式方法的外部操作",
-                        question=(
-                            f"将所示输入和本方法指令发至 {operation['data_transfer']['destination']}，由 {model_quote['provider']} 的 {model_quote['model']} 处理一次，费用上限 {model_quote['maximum']} {model_quote['currency']}。"
-                            if model_quote
-                            else (
-                                "仅扣隔离模拟账户，不发生真实收付款。"
-                                if quote["payment"] == "simulation"
-                                else ""
-                            )
-                            + f"在 {quote['environment']} 执行本次脚本。容器每运行一秒收取 {quote['per_container_second']} {quote['currency']}，本次根预算最多预留 {quote['maximum']} {quote['currency']}。启动前免费，失败或取消按已运行时间结算。"
-                            if quote
-                            else "请核对产物版本、输出字段、用途和接收方法链。批准即允许沿所示调用链仅传递这些字段，并执行这一次操作。"
-                            if context.artifact_read
-                            and "return_to" not in context.artifact_read
-                            else "请核对来源任务、产物版本、字段与接收入口。批准即允许本次方法读取所示字段并把结果返回给该入口。"
-                            if context.artifact_read
-                            else "请核对本次账号、用途、资源范围和完整参数。仅批准这一次操作，不授予委派或后续操作权限。"
-                        ),
-                        options=[
-                            {"value": "accept", "label": "仅允许这次"},
-                            {"value": "decline", "label": "拒绝"},
-                        ],
-                        subject={
-                            "approval_kind": "business",
-                            "approval_reason": approval_reason,
-                            **decision_basis(snapshot, context),
-                            "capability_call_id": call_id,
-                            "connection": context.asset["name"],
-                            **(
-                                {
-                                    "registered_source": context.intent[
-                                        "registered_source"
-                                    ]
-                                }
-                                if "registered_source" in context.intent
-                                else {}
-                            ),
-                            "account": context.intent["account_label"],
-                            "purpose": context.intent["purpose"],
-                            "tool": context.intent["tool"]["name"],
-                            **(
-                                {"artifact_read": context.artifact_read}
-                                if context.artifact_read
-                                else {}
-                            ),
-                            "arguments": context.intent["arguments"],
-                            **(
-                                {"program_files": context.intent["program_files"]}
-                                if "program_files" in context.intent
-                                else {}
-                            ),
-                            **(
-                                {
-                                    "instruction_quote": model_quote,
-                                    "data_transfer": operation["data_transfer"],
-                                }
-                                if model_quote
-                                else {}
-                            ),
-                            **(
-                                {
-                                    "script_quote": quote,
-                                    "data_transfer": context.access["requirement"][
-                                        "data_transfer"
-                                    ],
-                                }
-                                if quote
-                                else {}
-                            ),
-                            "operation": {
-                                k: operation[k]
-                                for k in (
-                                    "capability_ref",
-                                    "version",
-                                    "operation",
-                                    "effect",
-                                    "resources",
-                                )
-                            },
-                        },
-                    ),
-                )
-                call = await self.repo.add_call(
-                    {
-                        "id": call_id,
-                        "owner_actor_id": owner,
-                        "session_id": session_id,
-                        "task_id": task_id,
-                        "attempt_id": attempt_id,
-                        "parent_call_id": context.method_call["id"]
-                        if context.method_call
-                        else root["id"],
-                        "kind": "tool",
-                        "origin": "managed",
-                        "call_key": key,
-                        "registration_id": context.registration.tool_id,
-                        "registration_digest": context.registration.descriptor_digest,
-                        "source_asset_id": context.intent["source_asset_id"],
-                        "connection_id": context.intent["connection_id"],
-                        "interaction_id": opened["interaction_id"],
-                        "digest": context.identity,
-                        "status": "awaiting_approval",
-                        "detail": {**context.intent, "approval_token": opened["token"]},
-                    }
-                )
-                if call["id"] != call_id:
-                    raise CapabilityError("Formal action was concurrently created")
-                await self.repo.update_attempt(
-                    attempt_id,
-                    refs={
-                        **(context.attempt.get("refs") or {}),
-                        "capability_call_id": call_id,
-                        **(
-                            {
-                                "formal_model_probe": {
-                                    **(context.attempt.get("refs") or {}).get(
-                                        "formal_model_probe", {}
-                                    ),
-                                    "invocation_key": model["invocation"].key,
-                                    "call_id": call_id,
-                                }
-                            }
-                            if model is not None
-                            else {}
-                        ),
-                    },
-                )
-        if approved_dispatch is not None:
-            d_call, d_asset, d_intent, d_kb = approved_dispatch
+            elif model is not None:
+                refs["formal_model_probe"] = {
+                    **refs.get("formal_model_probe", {}),
+                    "invocation_key": model["invocation"].key,
+                    "call_id": call_id,
+                }
+            await self.repo.update_attempt(attempt_id, refs=refs)
+        if immediate:
             return await self.capabilities.delivery.send(
-                owner, d_call, d_asset, d_intent, d_kb
+                owner, call, context.asset, call["detail"], context.knowbase_read
             )
-        return public_call(await self.repo.capability_call(owner, call["id"]))
+        return public_call(await self.repo.capability_call(owner, call_id))
 
     @staticmethod
     def pending_invocation(
@@ -1185,8 +1087,6 @@ class FormalHostCalls:
                 str(peek["task_id"]), owner_actor_id=owner, for_update=True
             )
             call = await self.repo.capability_call(owner, peek["id"], lock=True)
-            from app.application.workbench.business_approval import business_response
-
             response = await business_response(self.repo, owner, call, body)
             if response is None:
                 return public_call(call)
@@ -1195,14 +1095,7 @@ class FormalHostCalls:
             context = None
             if body.decision == "accept":
                 context = await self.approval_context(owner, call, host, grants=grants)
-            await Ledger(self.repo).respond_interaction(
-                call["interaction_id"],
-                token=body.token,
-                response=response,
-                target_state_version=body.target_state_version,
-                owner_actor_id=owner,
-                subject_digest=body.subject_digest,
-            )
+            await consume_approval(self.repo, owner, call, body, response)
             if context:
                 from app.application.workbench.artifact_read_authority import (
                     authorize_dispatch,

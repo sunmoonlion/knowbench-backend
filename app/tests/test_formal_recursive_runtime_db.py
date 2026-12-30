@@ -222,14 +222,14 @@ async def test_four_leaf_tree(db, monkeypatch):
     from app.application.workbench import formal_recursive_runtime as runtime
 
     calls = Counter()
-    expand = runtime.expanded_plan
+    index = runtime.PlanIndex
 
     def counted(snapshot):
         calls[currentframe().f_back.f_code.co_name] += 1
-        return expand(snapshot)
+        return index(snapshot)
 
     ctx = await setup_recursive(db)
-    monkeypatch.setattr(runtime, "expanded_plan", counted)
+    monkeypatch.setattr(runtime, "PlanIndex", counted)
     pending = await advance(db, ctx)
     for _ in range(4):
         await approve(db, ctx.request, ctx.factory, pending)
@@ -237,5 +237,5 @@ async def test_four_leaf_tree(db, monkeypatch):
     assert pending["status"] == "passed"
     assert len(ctx.remote.calls) == 4
     print("Full plan expansions by caller:", dict(calls))
-    assert calls["_node"] == 0
+    assert set(calls) == {"resolve_leaf", "execution_scopes", "settle_ancestors"}
     assert 0 < sum(calls.values()) < 100

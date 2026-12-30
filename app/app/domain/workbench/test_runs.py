@@ -18,7 +18,7 @@ import copy
 import hashlib
 import json
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -81,6 +81,17 @@ class Runner(Strict):
     environment_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
     workspace_root: str = Field(min_length=1, max_length=1024)
 
+    def select(self, environments: list[dict[str, Any]]) -> dict[str, Any] | None:
+        return next(
+            (
+                env
+                for env in environments
+                if str(env["id"]) == self.environment_id
+                and self.workspace_root in (env.get("roots") or [])
+            ),
+            None,
+        )
+
 
 class PinnedInput(Strict):
     """测试集里钉住的一份（清单 v2，SDD 0043 第 2.9 节）：资料、内容版本、读法与摘要、
@@ -138,6 +149,12 @@ class RunCase(Strict):
 class Budget(Strict):
     limit: str = Field(pattern=r"^[0-9]{1,6}(\.[0-9]{1,2})?$")
     currency: Literal["CNY"] = "CNY"
+
+    def per_case(self, count: int) -> Decimal:
+        """Each repetition has its own ceiling. Never round the total above the grant."""
+        return (Decimal(self.limit) / count).quantize(
+            Decimal("0.000001"), rounding=ROUND_DOWN
+        )
 
 
 class RunRequest(Strict):
@@ -507,21 +524,20 @@ def case_outputs(
     run_id: str,
     case_id: str,
     steps: list[dict[str, Any]],
-    deliverable: dict[str, Any] | None,
-    deliverable_note: str | None,
+    deliverable_note: str | None = None,
     error: str | None = None,
     plan_version: int | None = None,
     final_outputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """一条用例的产出，合计不超过 OUTPUTS_BYTES（留出余量给对方补默认字段）。
 
-    超了就一级一级让：先拿掉最大的几步交回物，再截、再拿掉没过的原文，再只留没过的验收，
-    再截、再拿掉成稿，最后只留各步结局。每一级只走一遍，不会转圈（审读 10-19 第 1 条）。"""
+    先按体积舍弃步骤交回物和最终成果的正文，始终保留验收引用。
+    仍超限时缩短原文与验收说明，最后只留各步结局。"""
     out: dict[str, Any] = {
         "contract": CONTRACT,
         "run_id": run_id,
         "case_id": case_id,
-        "deliverable": deliverable,
+        "deliverable": None,
         "deliverable_note": deliverable_note[:500] if deliverable_note else None,
         "steps": [step_output(s) for s in steps][:200],
         "error": error[:500] if error else None,
@@ -542,12 +558,6 @@ def case_outputs(
                     "text": file["text"][:DELIVERABLE_CHARS],
                     "truncated": True,
                 }
-    if deliverable is not None and len(deliverable["text"]) > DELIVERABLE_CHARS:
-        out["deliverable"] = {
-            **deliverable,
-            "text": deliverable["text"][:DELIVERABLE_CHARS],
-            "truncated": True,
-        }
     for give_way in _GIVE_WAY:
         if _json_bytes(out) <= _BUDGET:
             break
@@ -558,27 +568,25 @@ def case_outputs(
 _BUDGET = OUTPUTS_BYTES - 64 * 1024  # 对方的模型会补上没写的默认字段
 
 
-def _drop_artifacts(out: dict[str, Any]) -> None:
-    for step in sorted(
+def _drop_contents(out: dict[str, Any]) -> None:
+    """Only one item changes at a time. Its byte delta is the whole response's delta."""
+    steps = sorted(
         (s for s in out["steps"] if "artifact" in s),
         key=lambda s: _json_bytes(s["artifact"]),
         reverse=True,
-    ):
-        if _json_bytes(out) <= _BUDGET:
+    )
+    finals = sorted(out.get("final_outputs") or [], key=_json_bytes, reverse=True)
+    size = _json_bytes(out)
+    for item in (*steps, *finals):
+        if size <= _BUDGET:
             return
-        step["artifact_omitted_bytes"] = _json_bytes(step.pop("artifact"))
-
-
-def _drop_final_contents(out: dict[str, Any]) -> None:
-    """Keep every final identity even when its content cannot fit the response."""
-    for final in sorted(out.get("final_outputs") or [], key=_json_bytes, reverse=True):
-        if _json_bytes(out) <= _BUDGET:
-            return
-        if "artifact" in final:
-            final["artifact_omitted_bytes"] = _json_bytes(final.pop("artifact"))
-        if final.get("deliverable"):
-            final["deliverable"] = None
-            final["note"] = "这份成稿太大，本次只保留已验成果引用"
+        before = _json_bytes(item)
+        if "artifact" in item:
+            item["artifact_omitted_bytes"] = _json_bytes(item.pop("artifact"))
+        if item.get("deliverable"):
+            item["deliverable"] = None
+            item["note"] = "这份成稿太大，本次只保留已验成果引用"
+        size += _json_bytes(item) - before
 
 
 def _cut_raw(out: dict[str, Any]) -> None:
@@ -601,21 +609,6 @@ def _failed_checks_only(out: dict[str, Any]) -> None:
         ]
 
 
-def _cut_deliverable(out: dict[str, Any]) -> None:
-    if out["deliverable"] and len(out["deliverable"]["text"]) > 20_000:
-        out["deliverable"] = {
-            **out["deliverable"],
-            "text": out["deliverable"]["text"][:20_000],
-            "truncated": True,
-        }
-
-
-def _drop_deliverable(out: dict[str, Any]) -> None:
-    if out["deliverable"]:
-        out["deliverable"] = None
-        out["deliverable_note"] = "成稿太大，这次没带回"
-
-
 def _outcomes_only(out: dict[str, Any]) -> None:
     out["steps"] = [
         {
@@ -631,12 +624,9 @@ def _outcomes_only(out: dict[str, Any]) -> None:
 
 
 _GIVE_WAY = (
-    _drop_artifacts,
-    _drop_final_contents,
+    _drop_contents,
     _cut_raw,
     _drop_raw,
     _failed_checks_only,
-    _cut_deliverable,
-    _drop_deliverable,
     _outcomes_only,
 )

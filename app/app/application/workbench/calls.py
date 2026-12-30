@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.call_policy import authorize_operation
@@ -73,6 +73,46 @@ async def call_context(
         "task_id": str(task_id),
         "attempt_id": str(attempt["id"]) if attempt else None,
     }
+
+
+async def add_managed_call(
+    repo: WorkbenchStore,
+    owner: str,
+    session_id: str,
+    registration: ToolRegistration,
+    *,
+    call_id: str,
+    key: str,
+    identity: str,
+    detail: dict[str, Any],
+    interaction_id: str | None,
+    status: Literal["awaiting_approval", "dispatching"],
+    parent_call_id: str | None,
+    task_id: str | None = None,
+    attempt_id: str | None = None,
+) -> dict[str, Any]:
+    """Persist the exact tool and resource that supplied the approved arguments."""
+    return await repo.add_call(
+        {
+            "id": call_id,
+            "owner_actor_id": owner,
+            "session_id": session_id,
+            "task_id": task_id,
+            "attempt_id": attempt_id,
+            "parent_call_id": parent_call_id,
+            "kind": "tool",
+            "origin": "managed",
+            "call_key": key,
+            "registration_id": registration.tool_id,
+            "registration_digest": registration.descriptor_digest,
+            "source_asset_id": detail["source_asset_id"],
+            "connection_id": detail["connection_id"],
+            "interaction_id": interaction_id,
+            "digest": identity,
+            "status": status,
+            "detail": detail,
+        }
+    )
 
 
 class CallLedger:

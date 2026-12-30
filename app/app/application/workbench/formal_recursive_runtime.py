@@ -12,7 +12,6 @@ from app.application.workbench.method_calls import root_call
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
     dependency_for_step,
-    expanded_plan,
     fixed_step_outputs,
     invocation_definition,
 )
@@ -29,8 +28,8 @@ from app.domain.workbench.formal_method_plan_generated import (
     validate_step_outputs,
 )
 from app.domain.workbench.formal_recursive import (
+    PlanIndex,
     node_artifact,
-    node_identity,
     node_key,
     node_slot,
 )
@@ -41,14 +40,6 @@ from app.domain.workbench.states import AttemptState
 def _require(condition, detail):
     if not condition:
         raise CapabilityError(detail)
-
-
-class _PlanIndex:
-    def __init__(self, snapshot):
-        plan = expanded_plan(snapshot)
-        self.leaves = plan.leaf_nodes
-        self.nodes = {node.path: node for node in plan.nodes}
-        self.leaf_index = {node.path: index for index, node in enumerate(self.leaves)}
 
 
 async def scope_deadline(repo, task, snapshot):
@@ -171,6 +162,7 @@ async def accepted_children(
             break
         path = (*parent_path, step.id)
         node = index.nodes[path]
+        identity = index.node_identity(task, node)
         call = await repo.call_by_key(
             str(task["owner_actor_id"]),
             str(task["session_id"]),
@@ -179,14 +171,14 @@ async def accepted_children(
         _require(
             call is not None
             and call["parent_call_id"] == parent["id"]
-            and call["digest"] == digest(node_identity(task, node))
+            and call["digest"] == digest(identity)
             and call["status"] == "succeeded",
             "Formal predecessor is not accepted",
         )
         assert call is not None
         detail = call["detail"]
         _require(
-            all(detail.get(k) == v for k, v in node_identity(task, node).items()),
+            all(detail.get(k) == v for k, v in identity.items()),
             "Formal predecessor identity changed",
         )
         result = detail.get("result") or {}
@@ -210,7 +202,7 @@ async def accepted_children(
                 str(attempt["task_id"]) == str(task["id"])
                 and attempt["status"] == AttemptState.COMPLETED
                 and attempt["step_id"] == node_slot(path)
-                and attempt["step_version"] == digest(node_identity(task, node))
+                and attempt["step_version"] == digest(identity)
                 and refs.get("kind") == "formal_orchestration_step"
                 and refs.get("step_index") == step_index
                 and refs.get("path") == list(path)
@@ -276,7 +268,7 @@ async def accepted_children(
 
 async def resolve_leaf(repo, task, snapshot, *, create=False):
     """Rebuild inputs from each real parent's own accepted sibling outputs."""
-    index = _PlanIndex(snapshot)
+    index = PlanIndex(snapshot)
     leaf = index.leaves[int(task["current_step"])]
     owner, session = str(task["owner_actor_id"]), str(task["session_id"])
     parent = (
@@ -311,7 +303,7 @@ async def resolve_leaf(repo, task, snapshot, *, create=False):
         )
         arguments = bind_step_inputs(node.step, inputs, accepted)
         bindings = [a for a in artifacts if a["step_id"] in node.step.depends_on]
-        identity = node_identity(task, node)
+        identity = index.node_identity(task, node)
         bound = {
             "arguments": arguments,
             "arguments_digest": digest(arguments),
@@ -401,7 +393,7 @@ async def resolve_leaf(repo, task, snapshot, *, create=False):
 async def execution_scopes(repo, task, snapshot, *, create=False):
     """Scopes only restrict execution; intermediate scopes carry no resource grants."""
     owner, session = str(task["owner_actor_id"]), str(task["session_id"])
-    index = _PlanIndex(snapshot)
+    index = PlanIndex(snapshot)
     leaf = index.leaves[int(task["current_step"])]
     deadline = await scope_deadline(repo, task, snapshot)
     root = await repo.call_by_key(owner, session, "task:" + str(task["id"]))
@@ -417,7 +409,7 @@ async def execution_scopes(repo, task, snapshot, *, create=False):
         _require(
             call is not None
             and call["parent_call_id"] == previous["id"]
-            and call["digest"] == digest(node_identity(task, node))
+            and call["digest"] == digest(index.node_identity(task, node))
             and call["status"] in ("created", "running", "waiting"),
             "Formal ancestor call is no longer active",
         )
@@ -454,7 +446,7 @@ def _result(outputs):
 
 async def settle_ancestors(repo, task, snapshot, *, outcome, detail=""):
     """Return exports one level at a time, or stop only unfinished ancestors."""
-    index = _PlanIndex(snapshot)
+    index = PlanIndex(snapshot)
     leaf = index.leaves[int(task["current_step"])]
     owner, session = str(task["owner_actor_id"]), str(task["session_id"])
     for length in reversed(range(len(leaf.path) + (outcome != "succeeded"))):

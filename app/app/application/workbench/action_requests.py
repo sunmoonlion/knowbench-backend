@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import json
-import secrets
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from app.application.workbench import (
     dispatch_authority,
     skill_use,
 )
+from app.application.workbench.business_approval import (
+    action_prompt,
+    business_response,
+    consume_approval,
+    record_approval,
+)
 from app.application.workbench.call_policy import (
     authorize_operation,
 )
-from app.application.workbench.calls import call_context
+from app.application.workbench.calls import add_managed_call, call_context
 from app.application.workbench.gateway_helpers import (
     managed_result,
 )
@@ -33,14 +38,12 @@ from app.domain.workbench.capabilities import (
     digest,
     require_open_protocol,
 )
-from app.domain.workbench.errors import Forbidden
-from app.domain.workbench.models import InteractionPrompt
+from app.domain.workbench.errors import Forbidden, IdempotencyConflict
 from app.domain.workbench.skill_execution import (
     public_call,
 )
 from app.domain.workbench.states import (
     TaskState,
-    WaitingReason,
 )
 from app.domain.workbench.tool_registry import (
     check_session_entry,
@@ -204,11 +207,9 @@ class ActionRequests:
                     self.repo, owner, locked["runtime"], intent, skill_id, registered
                 )
             identity = digest(intent)
-            existing = await self.repo.capability_call_by_invocation(
-                owner, session_id, invocation.key
-            )
+            existing = await self.repo.call_by_key(owner, session_id, invocation.key)
             if existing:
-                if existing["digest"] != identity:
+                if existing["origin"] != "managed" or existing["digest"] != identity:
                     raise Forbidden(
                         "Invocation identity was reused for a different operation"
                     )
@@ -259,36 +260,32 @@ class ActionRequests:
                 source = await self.repo.capability_call(owner, origin)
                 intent["read_approval_until"] = source["read_scope_until"].isoformat()
             else:
-                from app.application.workbench.business_approval import action_prompt
-
-                iid, approval_token = await self.record_approval(
-                    session_id, binding, action_prompt(call_id, intent), identity
+                iid, approval_token = await record_approval(
+                    self.repo,
+                    session_id,
+                    binding,
+                    action_prompt(call_id, intent),
+                    identity,
                 )
             detail = {**intent, "approval_token": approval_token}
             context = await call_context(
                 self.repo, owner, invocation, task_id=(binding or {}).get("task_id")
             )
-            call = await self.repo.add_call(
-                {
-                    **context,
-                    "kind": "tool",
-                    "origin": "managed",
-                    "call_key": invocation.key,
-                    "registration_id": registered.tool_id,
-                    "registration_digest": registered.descriptor_digest,
-                    "id": call_id,
-                    "owner_actor_id": owner,
-                    "session_id": session_id,
-                    "source_asset_id": connection["id"],
-                    "connection_id": connection["id"]
-                    if connection["kind"] == "connection"
-                    else None,
-                    "interaction_id": iid,
-                    "digest": identity,
-                    "status": "dispatching" if origin else "awaiting_approval",
-                    "detail": detail,
-                }
+            call = await add_managed_call(
+                self.repo,
+                owner,
+                session_id,
+                registered,
+                call_id=call_id,
+                key=invocation.key,
+                identity=identity,
+                detail=detail,
+                interaction_id=iid,
+                status="dispatching" if origin else "awaiting_approval",
+                **context,
             )
+            if call["id"] != call_id:
+                raise IdempotencyConflict("Tool invocation already recorded")
         if origin:
             done = await self.services.delivery.send(owner, call, connection, detail)
             # The user may withdraw the grant while the remote read is in flight.
@@ -308,53 +305,6 @@ class ActionRequests:
             "status": "awaiting_approval",
             "message": "No external operation has run. Await the user's decision in the capability panel; do not report success. Read action_result after approval.",
         }
-
-    async def record_approval(
-        self,
-        session_id: str,
-        binding: dict[str, Any] | None,
-        prompt: InteractionPrompt,
-        identity: str,
-    ) -> tuple[str, str]:
-        approval_token = secrets.token_urlsafe(32)
-        if binding:
-            opened = await Ledger(self.repo).open_interaction(
-                binding["task_id"],
-                attempt_id=binding["attempt_id"],
-                kind="tool_approval",
-                prompt=prompt,
-                subject_digest=identity,
-                waiting_reason=WaitingReason.APPROVAL,
-                ttl=timedelta(minutes=15),
-            )
-            iid, approval_token = opened["interaction_id"], opened["token"]
-        else:
-            iid = await self.repo.insert_interaction(
-                session_id=session_id,
-                task_id=None,
-                attempt_id=None,
-                kind="tool_approval",
-                prompt=prompt.model_dump(),
-                subject_digest=identity,
-                token=approval_token,
-                target_state_version=None,
-                expires_at=datetime.now(UTC) + timedelta(minutes=15),
-            )
-        if not binding:
-            await self.repo.append_event(
-                session_id=session_id,
-                kind="approval",
-                event_type="interaction/opened",
-                payload={
-                    "interaction_id": iid,
-                    "kind": "tool_approval",
-                    "token": approval_token,
-                    "subject_digest": identity,
-                    "subject": prompt.subject,
-                    "prompt": prompt.model_dump(),
-                },
-            )
-        return iid, approval_token
 
     async def calls(
         self, owner: str, session_id: str, call_id: str | None = None
@@ -446,8 +396,6 @@ class ActionRequests:
         async with self.repo.transaction():
             await self.services.scope.lock_call(owner, peek)
             call = await self.repo.capability_call(owner, call_id, lock=True)
-            from app.application.workbench.business_approval import business_response
-
             response = await business_response(self.repo, owner, call, body)
             if response is None:
                 return public_call(call)
@@ -469,14 +417,7 @@ class ActionRequests:
                     await self.repo.grant_call_read_scope(
                         owner, call_id, intent["read_offer_key"], expiry
                     )
-            answered = await Ledger(self.repo).respond_interaction(
-                call["interaction_id"],
-                token=body.token,
-                response=response,
-                target_state_version=body.target_state_version,
-                owner_actor_id=owner,
-                subject_digest=body.subject_digest,
-            )
+            answered = await consume_approval(self.repo, owner, call, body, response)
             if intent.get("method") and answered.get("state") != TaskState.WAITING:
                 await Ledger(self.repo).transition(
                     intent["method"]["task_id"],

@@ -1,5 +1,6 @@
 import hashlib
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import jsonschema
@@ -7,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 from test_method_test_outputs import request
 
-from app.domain.workbench.test_runs import RunRequest
+from app.domain.workbench.test_runs import Budget, RunRequest
 
 
 def test_v2_uses_unique_author_method_and_keeps_v1_final_only():
@@ -34,3 +35,13 @@ def test_v2_uses_unique_author_method_and_keeps_v1_final_only():
     raw["manifest"]["pack"]["runtime_contract"] = "knowbench/dynamic-methods/v2"
     with pytest.raises(ValidationError, match="v3 capability"):
         RunRequest.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "limit, count, expected",
+    [("1", 3, "0.333333"), ("0.01", 6, "0.001666"), ("0", 2, "0")],
+)
+def test_same_budget_ceiling_for_cases_and_repetitions(limit, count, expected):
+    share = Budget(limit=limit).per_case(count)
+    assert share == Decimal(expected)
+    assert share * count <= Decimal(limit)

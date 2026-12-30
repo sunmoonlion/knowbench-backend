@@ -95,8 +95,6 @@ def test_output_budget_retains_all_final_references_and_does_not_mutate_inputs()
                 ],
             }
         ],
-        deliverable=None,
-        deliverable_note=None,
         plan_version=4,
         final_outputs=finals,
     )
@@ -135,8 +133,6 @@ def test_unaccepted_final_has_no_content_and_large_accepted_artifact_is_omitted(
         run_id="synthetic-method-test",
         case_id="c1",
         steps=[],
-        deliverable=None,
-        deliverable_note=None,
         plan_version=1,
         final_outputs=finals,
     )

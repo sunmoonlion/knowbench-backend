@@ -16,6 +16,7 @@ from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_ledger_db import seed
 
 from app.application.workbench.formal_test_runs import FormalExecutions
+from app.application.workbench.test_execution import execution_view
 from app.application.workbench.test_runs import KnowbotTestConductor, KnowbotTestService
 from app.bootstrap.workbench import workbench_stores
 from app.domain.workbench.capabilities import CapabilityError
@@ -205,6 +206,19 @@ async def test_real_execution_approves_once_seals_private_receipt_and_survives_c
             await KnowbotTestService(repo).status(run_id)
         with pytest.raises(NotFound):
             await KnowbotTestService(repo).cancel(run_id)
+        with pytest.raises(NotFound, match="no such test run"):
+            await KnowbotTestService(repo).outputs(
+                run_id, pending["cases"][0]["case_id"]
+            )
+        with pytest.raises(NotFound, match="No such trial permission"):
+            await KnowbotTestService(repo).permission(
+                run_id,
+                action["interaction_id"],
+                request.owner_subject,
+                caller="knowlab",
+            )
+        with pytest.raises(NotFound, match="no such test run"):
+            await execution_view(repo, run_id, owner_subject=request.owner_subject)
     await approve(db, request, factory, pending)
     await settle(conductor, request)
     result = await status(db, request, factory)
@@ -309,7 +323,7 @@ async def test_unknown_external_result_never_replayed_or_admitted(db):
     assert len(remote.calls) == 1
 
 
-async def test_cancel_before_approval_and_cleanup_guard(db):
+async def test_cancel_before_approval_and_cleanup_guard(db, monkeypatch):
     request, _, remote, factory, conductor = await setup(db)
     await conductor.advance(str(request.run_id))
     waiting = await status(db, request, factory)
@@ -319,7 +333,19 @@ async def test_cancel_before_approval_and_cleanup_guard(db):
             async with repo.transaction():
                 await repo.purge_test_run(str(request.run_id))
         svc = FormalExecutions(repo, factory(repo))
+        list_cases = repo.list_test_cases
+        full_reads = 0
+
+        async def observed(run_id, *, case_id=None):
+            nonlocal full_reads
+            if case_id is None:
+                full_reads += 1
+            return await list_cases(run_id, case_id=case_id)
+
+        monkeypatch.setattr(repo, "list_test_cases", observed)
         result = await svc.cancel("author", str(request.run_id), caller="knowlab")
+        # One full list for settlement and one for the resulting status.
+        assert full_reads == 2
         assert result["status"] == "cancelled" and not result["actions"]
         assert result["admission"]["receipt"] is None
     with pytest.raises(Forbidden):

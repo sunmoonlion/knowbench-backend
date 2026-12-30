@@ -18,10 +18,12 @@ from app.domain.workbench.formal_method_admission_generated import (
     FrozenFormalMethod,
 )
 from app.domain.workbench.formal_method_execution_generated import (
+    FormalExecutionCase,
     ModelProbeLimits,
     ProgramExcerpt,
     TrialModels,
     bounded_json,
+    evaluate_assertions,
 )
 from app.domain.workbench.formal_method_generated import (
     MethodRef,
@@ -300,6 +302,13 @@ def plan_slot(path, *, nested):
     return node_slot(path) if nested else path[0]
 
 
+def step_source(snapshot: FormalTaskSnapshot | ConsumerPlan, method, slot: str):
+    """A consumer binds by occurrence, a trial by frozen dependency."""
+    if isinstance(snapshot, ConsumerPlan):
+        return snapshot.execution_source(method, slot)
+    return snapshot.execution_source(method)
+
+
 def execution_slot(snapshot: FormalTaskSnapshot | ConsumerPlan, index: int) -> str:
     node = expanded_plan(snapshot).leaf_nodes[index]
     return plan_slot(node.path, nested=recursive_plan(snapshot))
@@ -454,6 +463,23 @@ def fixed_step_outputs(draft: FormalMethodDraft, result: dict) -> dict:
             raise ValueError("A single successful instruction turn is required")
         return validate_values(procedure.outputs, result.get("structuredContent"))
     return structured_outputs(draft, result)
+
+
+def case_verdict(
+    case: FormalExecutionCase,
+    outcome: str,
+    outputs: dict[str, Any],
+    rejection_code: str | None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Compute from observed facts, both when recording and independently at sealing."""
+    assertions = evaluate_assertions(case, outputs) if outcome == "succeeded" else ()
+    passed = outcome == case.expected.outcome and (
+        all(a.passed for a in assertions)
+        if outcome == "succeeded"
+        else rejection_code == case.expected.rejection_code
+    )
+    status = "passed" if passed else "cancelled" if outcome == "cancelled" else "failed"
+    return status, [a.model_dump(mode="json") for a in assertions]
 
 
 def case_key(case_id: str, repetition: int) -> str:
