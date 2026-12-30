@@ -196,8 +196,11 @@ class OidcProviderClient:
             raise ServiceUnavailableError("OIDC JWKS unavailable")
         try:
             payload = response.json()
-            key_set = KeySet.import_key_set(payload)
-        except (ValueError, TypeError, JoseError) as exc:
+            keys = payload.get("keys") if isinstance(payload, dict) else None
+            if not isinstance(keys, list) or not all(isinstance(k, dict) for k in keys):
+                raise ValueError("Invalid JWKS structure")
+            key_set = KeySet.import_key_set({"keys": keys})
+        except (ValueError, TypeError, KeyError, JoseError) as exc:
             raise ServiceUnavailableError("OIDC JWKS invalid") from exc
         self._key_set = key_set
         self._keys_loaded_at = now

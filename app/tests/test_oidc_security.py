@@ -7,6 +7,7 @@ import httpx
 import pytest
 from joserfc import jwt
 from joserfc.jwk import RSAKey
+from pydantic_settings import SettingsConfigDict
 
 from app.application.errors.exceptions import (
     ServiceUnavailableError,
@@ -16,9 +17,12 @@ from app.infrastructure.security.oidc import OidcProviderClient
 from core.config import Settings
 
 
+class FixtureSettings(Settings):
+    model_config = SettingsConfigDict(env_file=None)
+
+
 def settings() -> Settings:
-    return Settings(
-        _env_file=None,
+    return FixtureSettings(
         env="production",
         casdoor_endpoint="https://identity.example.test",
         admin_casdoor_client_id="tpl-admin-client",
@@ -59,6 +63,7 @@ def client(
     encoded: str,
     key: RSAKey,
     discovery_extra: dict[str, str] | None = None,
+    jwks: dict[str, object] | None = None,
 ) -> OidcProviderClient:
     config = settings()
 
@@ -79,6 +84,8 @@ def client(
                 },
             )
         if request.url.path.endswith("/jwks"):
+            if jwks is not None:
+                return httpx.Response(200, json=jwks)
             return httpx.Response(200, json={"keys": [key.as_dict(private=False)]})
         if request.url.path.endswith("/access_token"):
             form = parse_qs(request.content.decode())
@@ -106,6 +113,23 @@ async def test_each_surface_verifies_its_own_audience(
     claims = await oidc.exchange_authorization_code(
         code="code", code_verifier="verifier-123", nonce="nonce-123"
     )
+    assert claims["aud"] == audience
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{"status": "error"}, {"keys": []}, {"keys": [{}]}])
+async def test_incomplete_key_set_is_unavailable_and_not_cached(
+    payload: dict[str, object],
+) -> None:
+    key = RSAKey.generate_key(parameters={"kid": "test-key"})
+    audience = settings().web_casdoor_client_id
+    encoded = token(key, audience)
+    reply = payload.copy()
+    oidc = client("web", encoded, key, jwks=reply)
+    with pytest.raises(ServiceUnavailableError):
+        await oidc.verify_access_token(encoded, audience=audience)
+    reply["keys"] = [key.as_dict(private=False)]
+    claims = await oidc.verify_access_token(encoded, audience=audience)
     assert claims["aud"] == audience
 
 
