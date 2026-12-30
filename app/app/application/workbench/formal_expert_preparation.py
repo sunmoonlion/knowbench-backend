@@ -235,6 +235,29 @@ async def prepare(
             "budget": None,
         }
     )
+    followup = task["original_input"]["input"].get("followup") or {}
+    released_input = None
+    prior = followup.get("released") if followup.get("kind") == "duty" else None
+    from app.application.workbench.expert_duties import released_value
+
+    if prior and "material" not in prior:
+        async with repo.transaction():
+            value = await released_value(
+                repo, owner, followup["previous"], followup["period"], prior
+            )
+        if name := prior.get("value_slot"):
+            if (
+                name not in slots
+                or not slots[name].accepts(value)
+                or name in bindings["materials"]
+            ):
+                raise StaleStateVersion("Released value differs from selected input")
+            if (body or saved) and digest(bindings["values"].get(name)) != digest(
+                value
+            ):
+                raise StaleStateVersion("Review the released input")
+            bindings["values"][name] = value
+            released_input = name
     is_temp = bool(temporary and temporary["local_root"])
     if preview_revision is not None and (
         not saved or saved["revision"] != preview_revision
@@ -278,7 +301,6 @@ async def prepare(
     if (materials or browse) and not user_token:
         raise StaleStateVersion("Verify the account before selecting materials")
     shelf = await library.preparation_shelf(user_token) if browse and user_token else []
-    followup = task["original_input"]["input"].get("followup") or {}
     if (
         followup.get("kind") == "duty"
         and (slot := followup.get("material_slot"))
@@ -290,6 +312,8 @@ async def prepare(
 
         async with repo.transaction():
             subject = await repo.subject_of_actor(owner)
+        if not subject:
+            raise NotFound("No such owner")
         await check_released_output(library, subject, followup["released"])
         selected_pin = materials.get(slot)
         if (
@@ -313,6 +337,11 @@ async def prepare(
         if receipt and body:
             raise StaleStateVersion(
                 "This preparation already has a confirmed execution"
+            )
+        if (body or submission) and prior and "material" not in prior:
+            # The same commission lock serializes withdrawal and final binding.
+            await released_value(
+                repo, owner, followup["previous"], followup["period"], prior
             )
         current = await repo.latest_task_payload(task_id, PREPARATION)
         revision = current["revision"] if current else 0
@@ -495,6 +524,7 @@ async def prepare(
             for name, slot in slots.items()
         },
         "material_slots": material_slots,
+        "released_input": released_input,
         "account_inputs": dynamic,
         "revision": revision,
         "bindings": bindings,

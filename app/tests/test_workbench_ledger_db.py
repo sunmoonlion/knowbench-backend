@@ -729,3 +729,52 @@ async def test_stale_error_after_resume(db):
         latest = await repo.duty(origin)
         assert latest is not None and latest["problem"] is None
         assert await repo.due_duties(period)
+
+
+@pytest.mark.asyncio
+async def test_duty_must_explicitly_opt_out_of_previous_delivery(db):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.application.workbench.expert_duties import next_period
+
+    _, _, sid = await seed(db, kind="expert")
+    period = datetime.now(UTC)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        origin = (await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER))[
+            "task_id"
+        ]
+        async with repo.transaction():
+            await repo.create_duty(
+                origin, {"match_budget": {"currency": "CNY", "limit": "1"}}, period
+            )
+        assert not await repo.due_duties(period)
+        async with repo.transaction():
+            await session.execute(
+                text(
+                    """update workbench_expert_duties set paused=true, config=config || '{"output": null,"match_budget": null}'::jsonb where origin=:id"""
+                ),
+                {"id": origin},
+            )
+            await repo.confirm_duty_budget(origin, {"currency": "CNY", "limit": "1"})
+        assert not await repo.due_duties(period)
+        async with repo.transaction():
+            await repo.pause_duty(origin, False)
+        assert not await repo.due_duties(period - timedelta(seconds=1))
+        (window,) = await repo.due_duties(period)
+        assert window["next_at"] == period
+        row = await repo.duty(origin)
+        assert row and row["config_revision"] == 2
+        async with repo.transaction():
+            await repo.delay_duty(
+                origin,
+                period,
+                period + timedelta(minutes=1),
+                "temporarily_offline",
+                window["state_revision"],
+            )
+        assert not await repo.due_duties(period)
+        assert await repo.due_duties(period + timedelta(minutes=1))
+    local = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/New_York"), fold=0)
+    assert next_period(local, 1) == datetime(2026, 11, 1, 6, 30, tzinfo=UTC)

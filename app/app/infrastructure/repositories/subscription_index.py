@@ -24,7 +24,8 @@ WITH duties AS (
                      THEN 'archived'
                 WHEN d.paused THEN 'paused'
                 WHEN d.problem IS NOT NULL THEN 'problem'
-                WHEN d.approved IS NULL THEN 'awaiting_output'
+                WHEN d.approved IS NULL AND d.config->'output' IS DISTINCT FROM 'null'::jsonb
+                     THEN 'awaiting_output'
                 ELSE 'active' END AS state
       FROM workbench_expert_duties d
       JOIN workbench_tasks t ON t.id=d.origin

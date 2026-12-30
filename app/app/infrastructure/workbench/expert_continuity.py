@@ -37,7 +37,8 @@ class ExpertContinuityRepositoryMixin:
     async def confirm_duty_budget(self, origin, budget):
         await self.session.execute(
             text("""UPDATE workbench_expert_duties
-            SET config=jsonb_set(config, '{match_budget}', CAST(:budget AS jsonb))
+            SET config_revision=config_revision+1,
+            config=jsonb_set(config, '{match_budget}', CAST(:budget AS jsonb))
             WHERE origin=:origin AND paused AND config->'match_budget'='null'::jsonb"""),
             {"origin": origin, "budget": json.dumps(budget)},
         )
@@ -61,7 +62,8 @@ class ExpertContinuityRepositoryMixin:
         rows = await self.session.execute(
             text("""SELECT d.origin,d.next_at,d.xmin::text AS state_revision,t.owner_actor_id
             FROM workbench_expert_duties d JOIN workbench_tasks t ON t.id=d.origin
-            WHERE NOT d.paused AND d.approved IS NOT NULL AND d.next_at<=:now
+            WHERE NOT d.paused AND d.next_at<=:now
+            AND (d.approved IS NOT NULL OR d.config->'output'='null'::jsonb)
             AND (d.retry_at IS NULL OR d.retry_at<=:now) ORDER BY d.next_at,d.origin LIMIT 32"""),
             {"now": now},
         )
@@ -71,7 +73,8 @@ class ExpertContinuityRepositoryMixin:
         await self.session.execute(
             text("""UPDATE workbench_expert_duties
             SET retry_at=:retry, problem=:problem WHERE origin=:id AND next_at=:due
-            AND xmin::text=:revision AND NOT paused AND approved IS NOT NULL"""),
+            AND xmin::text=:revision AND NOT paused
+            AND (approved IS NOT NULL OR config->'output'='null'::jsonb)"""),
             {
                 "id": origin,
                 "due": period,

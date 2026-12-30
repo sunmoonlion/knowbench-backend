@@ -422,7 +422,7 @@ async def test_confirmed_metered_leaf(
         assert list(delivery["delivery"].values()) == [
             "ready" if instruction else "test@example.test"
         ]
-        if review_case == "live":
+        if review_case in ("pass", "live"):
             from expert_duty_support import verify_period
 
             await verify_period(

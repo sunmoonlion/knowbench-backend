@@ -734,12 +734,21 @@ async def test_author_strict_then_ordinary_cross_family(
             delivery["delivery"].values()
         ) == ["ready"]
         if scenario == "two_sources":
-            from expert_duty_support import verify_period
             from service_step_support import verify_step
 
             await verify_step(db, monkeypatch, task)
+        if scenario in ("pass", "two_sources"):
+            from expert_duty_support import verify_period
+
             await verify_period(
-                db, monkeypatch, client, path, delivery, expert.reference, qualified
+                db,
+                monkeypatch,
+                client,
+                path,
+                delivery,
+                expert.reference,
+                qualified,
+                carry=scenario == "two_sources",
             )
         assert len(s.provider_requests) == initial + len(phases)
 

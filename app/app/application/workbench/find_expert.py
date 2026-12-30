@@ -80,17 +80,17 @@ class FindExpertService:
             subject and (self.unified_entry_enabled or subject in self.planning_owners)
         )
 
-    async def _by_key(self, owner: str, key: str) -> dict | None:
+    async def received_request(self, owner: str, nonce: str) -> dict | None:
         return await self.repo.find_task_by_idempotency(
             tenant="default",
             owner_actor_id=owner,
             profile_id=FIND_EXPERT.profile_id,
-            idempotency_key=key,
+            idempotency_key=operation_key(nonce),
         )
 
     async def receipt(self, owner: str, project_id: str, nonce: str) -> dict[str, str]:
         await self.repo.get_project(project_id, owner_actor_id=owner)
-        prior = await self._by_key(owner, operation_key(nonce))
+        prior = await self.received_request(owner, nonce)
         if not prior or str(prior["project_id"]) != project_id:
             raise NotFound("no such request")
         await self.repo.get_session(
@@ -216,7 +216,7 @@ class FindExpertService:
             )
 
         async def prior_result() -> dict[str, str] | None:
-            prior = await self._by_key(owner_actor_id, key)
+            prior = await self.received_request(owner_actor_id, idempotency_key)
             if not prior:
                 if await self.repo.unresolved_match(owner_actor_id, project_id, text):
                     raise IdempotencyConflict(
@@ -413,7 +413,7 @@ class FindExpertService:
             delegated = await self.repo.get_task(
                 execution["task_id"], owner_actor_id=owner_actor_id
             )
-            delivery = None
+            delivery = output = None
             if delegated["state"] == TaskState.SUCCEEDED:
                 output = await self.repo.get_artifact(
                     task_id=execution["task_id"], name="expert_delivery", version=1
@@ -429,15 +429,12 @@ class FindExpertService:
 
             evidence = await self.repo.get_artifact(task_id=task_id, name="find_expert")
             review = await formal_expert_intake.read_verified(self.repo, task, evidence)
-            from app.application.workbench.formal_expert_preparation import (
-                PREPARATION,
-            )
+            from app.application.workbench.expert_duties import delivery_choices
 
-            preparation = await self.repo.latest_task_payload(task_id, PREPARATION)
             return base | {
-                "duty_material_slots": sorted(preparation["bindings"]["materials"])
-                if preparation
-                else [],
+                "duty_delivery": delivery_choices(delegated, output)
+                if output is not None
+                else None,
                 "temporary_delivery": bool(
                     await self.repo.latest_task_payload(
                         task_id, "task/temporary_plan_adopted"

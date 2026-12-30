@@ -920,7 +920,7 @@ async def read_duty(
     try:
         owner = _actor(principal)
         await repo.get_task(str(task_id), owner_actor_id=owner)
-        record = expert_duties.view(await repo.duty(str(task_id)))
+        record = await expert_duties.view(repo, owner, await repo.duty(str(task_id)))
         if project is None:
             return record
         # The project page opens the original duty from the personal center.
@@ -940,8 +940,8 @@ async def create_duty(
     session: AsyncSession = Depends(get_db_session),
 ):
     try:
-        if not get_settings().workbench_output_write_enabled:
-            raise StaleStateVersion("KnowBase output writing is disabled")
+        if not get_settings().workbench_duty_schedule_enabled:
+            raise StaleStateVersion("Periodic scheduling is disabled")
         return await expert_duties.configure(
             find_expert_service(session), _actor(principal), str(task_id), body
         )
@@ -952,27 +952,21 @@ async def create_duty(
 @router.put("/find-expert/{task_id}/duty/output")
 async def approve_duty_output(
     task_id: UUID,
-    body: expert_duties.ReleaseOutput,
+    body: expert_duties.ApproveOutput,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
     try:
-        if not get_settings().workbench_output_write_enabled:
-            raise StaleStateVersion("KnowBase output writing is disabled")
-        return await expert_duties.release(
+        if not get_settings().workbench_duty_release_enabled:
+            raise StaleStateVersion("Next-period release is disabled")
+        return await expert_duties.decide_output(
             find_expert_service(session),
             _actor(principal),
             str(task_id),
-            str(body.execution_id),
-            knowbase_v2(),
+            body,
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc
-    except Exception as exc:
-        translated = refusal(exc)
-        if translated is None:
-            raise
-        raise _http(translated) from exc
 
 
 @router.put("/find-expert/{task_id}/duty/withdrawal")
@@ -983,11 +977,11 @@ async def withdraw_duty_output(
     session: AsyncSession = Depends(get_db_session),
 ):
     try:
-        return await expert_duties.withdraw(
+        return await expert_duties.decide_output(
             find_expert_service(session),
             _actor(principal),
             str(task_id),
-            str(body.execution_id),
+            body,
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc

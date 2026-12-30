@@ -152,7 +152,7 @@ async def main() -> None:
     )
     duties = (
         asyncio.create_task(poll_expert_duties(maintenance_sessions, stopping))
-        if settings.workbench_output_write_enabled
+        if settings.workbench_duty_schedule_enabled
         else None
     )
     executor = configured_executor(settings)

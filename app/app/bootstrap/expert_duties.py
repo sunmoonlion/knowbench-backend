@@ -27,6 +27,7 @@ async def poll(sessions, stopping):
                             str(row["origin"]),
                             row["next_at"],
                             knowbase_v2(),
+                            observed_revision=row["state_revision"],
                         )
                     except Exception as exc:
                         reason = str(getattr(exc, "code", type(exc).__name__))[:100]
