@@ -22,7 +22,6 @@ from app.domain.method_contract.model import (
 from app.domain.method_contract.review import Rejected, review
 
 from .catalog import Index, Option
-from .draft import Draft
 
 
 @dataclass(frozen=True)
@@ -63,7 +62,8 @@ class Changes(Closed, frozen=True):
     pending_checks: tuple[Key, ...]
 
 
-def roots(draft: Draft) -> list[Need]:
+def roots(index: Index) -> list[Need]:
+    draft = index.draft
     rules = {r.output: r for r in draft.cases}
     result: list[Need] = []
     for i, goal in enumerate(draft.outputs):
@@ -72,7 +72,7 @@ def roots(draft: Draft) -> list[Need]:
                 guard = Guard(fact=Source(port=rule.selector), equals=value)
                 result.append(Need(f"s{i}b{j}", goal, guard=guard, forced=fixed))
         else:
-            result.append(Need(f"s{i}", goal))
+            result.append(Need(f"s{i}", goal, forced=index.fixed.get(goal.key)))
     return result
 
 
@@ -236,7 +236,7 @@ def check_draft(index: Index, definition: Definition) -> Demand:
         not any(r.covers(n) for r in d.ceiling) for n in root.rights
     ):
         raise Rejected("draft", "excess_right")
-    for n in roots(d):
+    for n in roots(index):
         if n.forced:
             sources = [
                 r.source.step

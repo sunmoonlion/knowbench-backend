@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Literal, Self
 
 from pydantic import Field, model_validator
 
-from app.domain.method_contract.model import Closed, Digest, Key, Version, distinct
+from app.domain.method_contract.model import Closed, Digest, Fee, Key, Version, distinct
 
 if TYPE_CHECKING:
     from .records import Access, Journal
@@ -25,6 +25,30 @@ class Entitlement(Closed, frozen=True):
         return self
 
 
+class ThisPlan(Closed, frozen=True):
+    """The order itself supplies no method registration or package rights."""
+
+    kind: Literal["instant"]
+    adoption: Digest
+    preparation: Digest
+    confirmation: Key
+
+
+class StepTerms(Closed, frozen=True):
+    site: Key
+    method: Version
+    entitlement: Entitlement
+    fee: Fee
+
+    @model_validator(mode="after")
+    def individual(self) -> Self:
+        if self.entitlement.kind == "included":
+            raise ValueError("plan_cannot_bundle_rights")
+        if self.entitlement.kind != "per_use" and self.fee:
+            raise ValueError("unexpected_commercial_fee")
+        return self
+
+
 class MethodUse(Closed, frozen=True):
     """The durable identity of a use; neither elapsed time nor an attempt renews it."""
 
@@ -33,17 +57,21 @@ class MethodUse(Closed, frozen=True):
     method: Version
     site: tuple[Key, ...] = Field(max_length=16)
     parent: Digest | None
-    entitlement: Entitlement
+    entitlement: Entitlement | ThisPlan
     collection: Key | None = None
     reservation: Key | None = None
 
     @model_validator(mode="after")
     def scope(self) -> Self:
-        if bool(self.site) != (self.parent is not None) or bool(self.site) != (
-            self.entitlement.kind == "included"
+        kind = self.entitlement.kind
+        if (
+            bool(self.site) != (self.parent is not None)
+            or (not self.site and kind == "included")
+            or (self.site and kind == "instant")
+            or (len(self.site) > 1 and kind != "included")
         ):
             raise ValueError("included rights require an exact parent and site")
-        if self.entitlement.kind in ("own", "included") and self.collection:
+        if self.entitlement.kind in ("own", "included", "instant") and self.collection:
             raise ValueError("no buyer collection of an included or owned method")
         if self.entitlement.kind != "per_use" and self.reservation:
             raise ValueError("unexpected use reservation")
@@ -86,6 +114,17 @@ class Authority:
             for n, ref in enumerate(sent.invocation.chain, 1):
                 self.pinned.setdefault("/".join(steps[:n]), ref)
         self.denied = set(a.denied_paths)
+        terms = {step.site: step for step in c.terms}
+        # One occupancy may cover several attempts of its agreed use, never
+        # another independent commercial agreement, even after a reconnect.
+        reservations: dict[str, set[str]] = {}
+        agreements: dict[str, set[str]] = {}
+        for current in (*a.methods, *(g for d in j.dispatches for g in d.methods)):
+            held = current.use
+            right = held.entitlement
+            if held.reservation and isinstance(right, Entitlement) and right.agreement:
+                reservations.setdefault(held.reservation, set()).add(right.agreement)
+                agreements.setdefault(right.agreement, set()).add(held.reservation)
         self.sites: dict[tuple[str, ...], list[CurrentUse]] = {}
         self.by_id: dict[str, CurrentUse] = {}
         key = c.fingerprint()
@@ -102,6 +141,21 @@ class Authority:
             if use.site:
                 parent = self.by_id.get(use.parent or "")
                 if not parent or parent.use.site != use.site[:-1]:
+                    continue
+                if isinstance(parent.use.entitlement, ThisPlan):
+                    step = terms.get(use.site[0])
+                    if (
+                        not step
+                        or use.entitlement != step.entitlement
+                        or use.method != step.method
+                    ):
+                        continue
+                    if use.reservation and (
+                        len(reservations[use.reservation]) != 1
+                        or len(agreements[step.entitlement.agreement or ""]) != 1
+                    ):
+                        continue
+                elif use.entitlement.kind != "included":
                     continue
             elif use.method != c.version or use.entitlement != c.entitlement:
                 continue

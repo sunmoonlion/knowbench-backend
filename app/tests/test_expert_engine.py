@@ -14,6 +14,7 @@ from commission_example import (
     version,
 )
 
+from app.domain.execution.admission import Registered
 from app.domain.execution.engine import Engine, Refused
 from app.domain.execution.records import (
     Access,
@@ -76,11 +77,11 @@ def test_lock_and_registration():
     )
     d = admitted()
     with pytest.raises(Refused):
-        Engine(d.model_dump_json().encode(), registered_digest="a" * 64)
+        Engine(d.model_dump_json().encode(), authority=Registered(digest="a" * 64))
     with pytest.raises(ValueError):
         Engine(
             d.model_dump_json().replace('"methods":', '"plan":[], "methods":').encode(),
-            registered_digest=d.fingerprint(),
+            authority=Registered(digest=d.fingerprint()),
         )
 
 
@@ -616,4 +617,7 @@ def test_old_expert_protocol_cannot_be_accepted_under_a_new_pin():
     d = admitted()
     old = d.model_copy(update={"schema_version": "sunmoon.expert.1"})
     with pytest.raises(ValueError, match="schema_version"):
-        Engine(old.model_dump_json().encode(), registered_digest=old.fingerprint())
+        Engine(
+            old.model_dump_json().encode(),
+            authority=Registered(digest=old.fingerprint()),
+        )

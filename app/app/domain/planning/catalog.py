@@ -23,7 +23,7 @@ from app.domain.method_contract.model import (
 from app.domain.method_contract.quality import Semantics
 from app.domain.method_contract.review import Rejected
 
-from .approach import Reviewed, approved
+from .approach import Approach, Reviewed, TaskBasis, approved
 from .draft import Draft
 
 
@@ -45,11 +45,11 @@ class PlanningGrant(Closed, frozen=True):
     via: tuple[Version, Key] | None = None
     expires: int | None = Field(default=None, ge=0)
 
-    def applies(self, draft: Draft, at: int) -> bool:
+    def applies(self, draft: Draft, at: int, *, direct: bool = False) -> bool:
         return (
             self.beneficiary == draft.author
             and self.purpose == draft.purpose
-            and self.use == draft.composition
+            and self.use == ("direct" if direct else draft.composition)
             and self.registration is not None
             and (self.expires is None or at < self.expires)
         )
@@ -105,12 +105,34 @@ class Index:
         *,
         window: int = 4096,
         reviewed: Reviewed | None = None,
+        task: TaskBasis | None = None,
     ) -> None:
         self.window = window
         self.truncated: set[Port] = set()
         self.draft = draft
-        self.approach = approved(draft, catalog.vocabulary, reviewed)
-        self.basis = reviewed.fingerprint() if reviewed else draft.fingerprint()
+        self.task = task
+        self.fixed = dict(task.fixed) if task else {}
+        if task:
+            if (
+                reviewed
+                or (task.proposal and task.proposal.request.order != task.order)
+                or draft.composition != "personal"
+                or len(self.fixed) != len(task.fixed)
+                or not set(self.fixed) <= {p.key for p in draft.outputs}
+                or set(self.fixed).intersection(c.output for c in draft.cases)
+            ):
+                raise ValueError("invalid_task_scope")
+            if draft.instructions and not task.proposal:
+                raise ValueError("missing_task_approach")
+            self.approach = (
+                Approach(draft, catalog.vocabulary, task.proposal)
+                if task.proposal
+                else None
+            )
+            self.basis = task.fingerprint()
+        else:
+            self.approach = approved(draft, catalog.vocabulary, reviewed)
+            self.basis = reviewed.fingerprint() if reviewed else draft.fingerprint()
         self.snapshot = catalog
         self.rules = Semantics(catalog.vocabulary, draft.purpose)
         current = tuple(
@@ -217,13 +239,15 @@ class Index:
 
     def resolve(self, parent: Version, call: Call) -> Method:
         child = self.dependencies.get(call.method)
-        if child is None or (
-            call.method not in self.methods
-            and (
-                parent == self.draft.version
-                or (parent, call.key, call.method) not in self.nested
+        if parent == self.draft.version:
+            allowed = call.method in self.methods
+        else:
+            # An order purchases its immediate steps only. Independent permission
+            # for a submethod cannot replace a missing package relationship.
+            allowed = (parent, call.key, call.method) in self.nested or (
+                not self.task and call.method in self.methods
             )
-        ):
+        if child is None or not allowed:
             raise Rejected(call.key, "dependency_not_granted")
         return child
 

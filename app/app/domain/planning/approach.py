@@ -17,7 +17,7 @@ from app.domain.method_contract.model import (
     distinct,
 )
 from app.domain.method_contract.quality import Semantics
-from app.domain.method_contract.review import Rejected, Supplies
+from app.domain.method_contract.review import Path, Rejected
 from app.domain.method_contract.wire import decode
 
 from .draft import Draft
@@ -27,6 +27,7 @@ class Brief(Closed, frozen=True):
     """Host-owned scope. The Agent may refer to meanings and permitted versions."""
 
     operation: Key
+    order: Digest | None = None
     draft: Digest
     vocabulary: Digest
     templates: tuple[Port, ...] = Field(max_length=256)
@@ -159,10 +160,9 @@ class Approach:
         part = self.points[point]
         return self.templates[part.template] if isinstance(part, Prerequisite) else None
 
-    def audit(
-        self, root: Method, methods: dict[Version, Method], feeds: Supplies
-    ) -> None:
+    def audit(self, path: Path) -> None:
         """Trace each delivery back through the actual inputs on this path."""
+        root, methods, feeds = path.root, path.methods, path.feeds
         calls = {c.key: c for c in root.calls}
         pending: list[tuple[str, str | None, str]] = [
             (p.key, None, p.key) for p in root.outputs if self.constrained(p.key)
@@ -191,6 +191,18 @@ def approved(
         if draft.instructions:
             raise ValueError("unreviewed_instructions")
         return None
-    if review.actor != draft.author or review.proposal.fingerprint() != review.seen:
+    if (
+        review.proposal.request.order is not None
+        or review.actor != draft.author
+        or review.proposal.fingerprint() != review.seen
+    ):
         raise ValueError("wrong_approach_decision")
     return Approach(draft, vocabulary, review.proposal)
+
+
+class TaskBasis(Closed, frozen=True):
+    """A provisional proposal for one order. No author adoption or publication."""
+
+    order: Digest
+    proposal: Proposal | None = None
+    fixed: tuple[tuple[Key, Version], ...] = Field(default=(), max_length=64)

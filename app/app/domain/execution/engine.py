@@ -5,11 +5,11 @@ new outbox intent. Commit the new journal and intent atomically with the expecte
 revision. A compare-and-swap loser must discard both and reload before proceeding.
 """
 
-from app.domain.method_contract.model import Definition
 from app.domain.method_contract.review import review
 from app.domain.method_contract.values import verify_value
 from app.domain.method_contract.wire import decode
 
+from .admission import Confirmed, Refused, Registered, admit
 from .changes import RECOMPUTE, preview
 from .editions import CatalogReply, ReadRequest, Unavailable
 from .extraction import InvalidExtraction, verify_candidate
@@ -30,6 +30,7 @@ from .records import (
     Product,
     Receipt,
     Retry,
+    Settlement,
     Signoff,
     Submission,
     Verdict,
@@ -37,10 +38,7 @@ from .records import (
 from .reuse import verified
 from .rights import Authority
 from .runtime import Frontier, Run
-
-
-class Refused(ValueError):
-    """Domain refusal with no state change."""
+from .settlement import check_settlement
 
 
 def _duplicate[T](stored: tuple[T, ...], new: T, key: str = "receipt") -> bool:
@@ -53,19 +51,22 @@ def _duplicate[T](stored: tuple[T, ...], new: T, key: str = "receipt") -> bool:
 
 
 class Engine:
-    def __init__(self, wire: bytes, *, registered_digest: str):
-        # The caller reads this pin from the authorized registry, not the envelope.
-        definition = decode(Definition, wire)
-        if definition.fingerprint() != registered_digest:
-            raise Refused("registration_mismatch")
+    def __init__(self, wire: bytes, *, authority: Registered | Confirmed):
+        definition, self.pin, self.order = admit(wire, authority)
+        self.bindings = (
+            dict(authority.preparation.inputs)
+            if isinstance(authority, Confirmed)
+            else {}
+        )
         self.demand = review(definition)
         self.methods = {m.version: m for m in definition.methods}
         self.root = self.methods[definition.root]
-        self.pin = registered_digest
 
     def start(self, c: Commission) -> Journal:
         if (
-            c.entitlement.kind == "included"
+            (self.order is not None and c != self.order)
+            or (self.order is None and (c.entitlement.kind == "instant" or c.terms))
+            or c.entitlement.kind == "included"
             or c.definition != self.pin
             or c.version != self.root.version
             or c.purpose != self.root.purpose
@@ -141,6 +142,8 @@ class Engine:
         self._check(j, expected)
         if _duplicate(j.input_history, value):
             return j
+        if self.order and self.bindings.get(value.value.key) != value.fingerprint():
+            raise Refused("changed_prepared_inputs")
         port = next((p for p in self.root.inputs if p.key == value.value.key), None)
         if (
             not port
@@ -164,6 +167,10 @@ class Engine:
     ) -> Impact:
         """Inspect one authorized replacement against this exact saved snapshot."""
         self._check(j, j.revision)
+        if self.order and any(
+            self.bindings.get(r.value.key) != r.fingerprint() for r in replacements
+        ):
+            raise Refused("requires_new_confirmation")
         run = Run(self.methods, j, a, now)
         view = run.evaluate()
         if (
@@ -311,6 +318,16 @@ class Engine:
                 return j
         return j.model_copy(
             update={"revision": expected + 1, "receipts": (*j.receipts, r)}
+        )
+
+    def settle(self, j: Journal, item: Settlement, *, expected: int) -> Journal:
+        """Reconcile the original use. This transition never triggers payment."""
+        self._check(j, expected)
+        if _duplicate(j.settlements, item) or _duplicate(j.settlements, item, "site"):
+            return j
+        check_settlement(j, item)
+        return j.model_copy(
+            update={"revision": expected + 1, "settlements": (*j.settlements, item)}
         )
 
     def submit(

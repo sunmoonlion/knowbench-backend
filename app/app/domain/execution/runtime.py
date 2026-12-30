@@ -35,6 +35,7 @@ class Frontier:
     decisions: dict[str, GuardCheck] = field(default_factory=dict)
     outstanding: tuple[str, ...] = ()
     unsettled: tuple[str, ...] = ()
+    pending_uses: tuple[str, ...] = ()
     paid: int = 0
     reserved: int = 0
     complete: bool = False
@@ -99,7 +100,10 @@ class Run:
         self.series: SeriesMap = {}
         actions = [d.invocation.fingerprint() for d in journal.dispatches]
         paid, held = journal.charges()
+        self.activated = journal.activated()
+        closed = {s.site for s in journal.settlements}
         self.out = Frontier(
+            pending_uses=tuple(k for k in self.activated if k not in closed),
             paid=paid,
             reserved=held,
             outstanding=tuple(
@@ -144,6 +148,8 @@ class Run:
         for port in method.inputs:
             if port.key not in inputs:
                 self.out.waiting[f"root:{port.key}"] = "input_or_access"
+        if self.commission.terms and len(inputs) != len(ports):
+            return self.out
         values = self.visit(Frame("root", method, inputs, (), ()))
         self.check_frontier()
         for path in self.out.exclusions:
@@ -183,6 +189,7 @@ class Run:
             and len(self.out.deliverable) == len(method.outputs)
             and not self.out.outstanding
             and not self.out.unsettled
+            and not self.out.pending_uses
         )
         signed = {s.target.product for s in self.log.signoffs}
         self.out.signed_members = {
@@ -293,6 +300,13 @@ class Run:
             return
         capacity = self.auth.capacity
         extra = sum(inv.reserve for inv in active)
+        if self.commission.terms:
+            sites = {self.authority.by_id[inv.chain[1]].use.site[0] for inv in active}
+            extra += sum(
+                t.fee
+                for t in self.commission.terms
+                if t.site in sites and t.site not in self.activated
+            )
         need = Counter(r for inv in active for r in resources(inv.required))
         short = set(
             capacity.exceeded(Counter({r: self.loads[r] + n for r, n in need.items()}))

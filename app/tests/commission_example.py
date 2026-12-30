@@ -1,5 +1,6 @@
 """Offline trusted-host fixture. No task runner, registry, model or network."""
 
+from app.domain.execution.admission import Registered
 from app.domain.execution.engine import Engine
 from app.domain.execution.records import (
     Access,
@@ -110,6 +111,14 @@ def uses(
                 reference=f"package.{len(result)}",
             )
         )
+        held = reservation if not site else None
+        buyer = collection if not site else None
+        if len(site) == 1 and c.terms:
+            right = next(t.entitlement for t in c.terms if site[0] == t.site)
+            if right.kind in ("licensed", "per_use"):
+                buyer = "purchase." + site[0]
+            if right.kind == "per_use":
+                held = "hold." + site[0]
         use = MethodUse(
             commission=c.fingerprint(),
             beneficiary=c.beneficiary,
@@ -117,8 +126,8 @@ def uses(
             site=site,
             parent=parent,
             entitlement=right,
-            collection=collection if not site else None,
-            reservation=reservation if not site else None,
+            collection=buyer,
+            reservation=held,
         )
         result.append(
             CurrentUse(use=use, receipt=f"permission.{len(result)}", expires=500)
@@ -133,7 +142,9 @@ def uses(
 def start(
     d: Definition, identity: str = "case1", limit: int = 100
 ) -> tuple[Engine, Journal, Access]:
-    e = Engine(d.model_dump_json().encode(), registered_digest=d.fingerprint())
+    e = Engine(
+        d.model_dump_json().encode(), authority=Registered(digest=d.fingerprint())
+    )
     c = Commission(
         identity=identity,
         beneficiary="buyer",

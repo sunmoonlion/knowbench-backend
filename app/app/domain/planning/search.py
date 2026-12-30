@@ -86,6 +86,8 @@ class Search:
             self.source_decisions,
             self.budget.source_checks,
         )
+        if self.index.task and self.decisions:
+            raise ValueError("no_automatic_replanning")
         self.approved: dict[Question, Decision] = {}
         for answer in self.decisions:
             q = answer.request.question
@@ -94,7 +96,7 @@ class Search:
             if q in self.approved and self.approved[q] != answer:
                 raise ValueError("conflicting_decision")
             self.approved[q] = answer
-        self.queue = roots(self.d)
+        self.queue = roots(self.index)
         if self.index.approach:
             self.queue = [
                 replace(n, point=n.goal.key)
@@ -202,6 +204,8 @@ class Search:
             return "unknown_term", None
         if self.index.unresolved(n.goal):
             return "unresolved_semantics", None
+        if self.index.task and n.forced and n.forced not in self.index.methods:
+            return "restricted", None
         if n.forced or reason in ("ambiguous_input", "restricted", "unavailable"):
             return reason, None
         return ("missing", finding.evidence) if finding else None
@@ -243,6 +247,9 @@ class Search:
                     for k, q in self.questions.items()
                     if not k.startswith(key + ".")
                 }
+            return
+        if self.index.task:
+            self.block(n, "no_route")
             return
         q = Question(
             draft=self.revision,

@@ -2,7 +2,7 @@
 """Re-evaluate an entire declared definition, independent of its author or solver."""
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 from itertools import product
 from math import prod
@@ -145,7 +145,18 @@ def _agree(method: Method, supplied: dict[str, Port], at: str) -> None:
 # Only actual routes of one legal assignment. Record assembly is not a
 # direct producer of a professional judgment.
 type Supplies = dict[tuple[str | None, str], tuple[Source, Port]]
-type PathAudit = Callable[[Method, dict[Version, Method], Supplies], None]
+
+
+@dataclass(frozen=True)
+class Path:
+    root: Method
+    methods: dict[Version, Method]
+    feeds: Supplies
+    active: frozenset[str]
+    demand: Demand
+
+
+type PathAudit = Callable[[Path], None]
 
 
 def _path(
@@ -231,9 +242,10 @@ def _path(
     exports = bindings(m.exports, m.outputs, m.version.method)
     for p in m.outputs:
         supply(exports[p.key], p, f"{m.version.method}.{p.key}")
+    demand = Demand.together(children)
     if audit:
-        audit(m, methods, feeds)
-    return Demand.together(children)
+        audit(Path(m, methods, feeds, frozenset(active), demand))
+    return demand
 
 
 def review(definition: Definition, *, audit: PathAudit | None = None) -> Demand:

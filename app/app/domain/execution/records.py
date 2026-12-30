@@ -17,7 +17,7 @@ from app.domain.method_contract.model import (
 from app.domain.method_contract.values import Evidence, Value
 
 from .editions import ReadGrant, Reading, ReadUse
-from .rights import CurrentUse, Entitlement
+from .rights import CurrentUse, Entitlement, StepTerms, ThisPlan
 
 Path = Annotated[str, Field(min_length=1, max_length=4096)]
 Instant = Annotated[int, Field(ge=0)]
@@ -28,7 +28,8 @@ class Commission(Closed, frozen=True):
     identity: Key
     owner: Key
     beneficiary: Key
-    entitlement: Entitlement
+    entitlement: Entitlement | ThisPlan
+    terms: tuple[StepTerms, ...] = Field(default=(), max_length=100)
     purpose: Key
     version: Version
     definition: Digest
@@ -295,6 +296,19 @@ class Retry(Closed, frozen=True):
     receipt: Key
 
 
+class Settlement(Closed, frozen=True):
+    """A trusted use-agreement receipt, distinct from individual action effects."""
+
+    receipt: Key
+    commission: Digest
+    site: Key
+    agreement: Key
+    reservation: Key
+    currency: Key
+    amount: Fee
+    outcome: Literal["paid", "released"]
+
+
 class Journal(Closed, frozen=True):
     """Trusted application snapshot. Save with compare-and-swap before any send."""
 
@@ -307,6 +321,7 @@ class Journal(Closed, frozen=True):
     approvals: tuple[Approval, ...] = ()
     dispatches: tuple[Dispatch, ...] = ()
     receipts: tuple[Receipt, ...] = ()
+    settlements: tuple[Settlement, ...] = ()
     retries: tuple[Retry, ...] = ()
     submissions: tuple[Submission, ...] = ()
     products: tuple[Product, ...] = ()
@@ -323,9 +338,22 @@ class Journal(Closed, frozen=True):
             *(i for edit in self.amendments for i in edit.replacements),
         )
 
+    def activated(self) -> dict[str, str]:
+        """Only dispatched plan uses occupy budget. Loop members share their use."""
+        if not self.commission.terms:
+            return {}
+        return {
+            grant.use.site[0]: grant.use.reservation
+            for d in self.dispatches
+            for grant in d.methods[1:2]
+            if grant.use.reservation
+        }
+
     def charges(self) -> tuple[int, int]:
         latest = {r.action: r for r in self.receipts}
-        paid = held = 0
+        paid = sum(s.amount for s in self.settlements)
+        pending = self.activated().keys() - {s.site for s in self.settlements}
+        held = sum(t.fee for t in self.commission.terms if t.site in pending)
         for d in self.dispatches:
             r = latest.get(d.invocation.fingerprint())
             if r and r.charge is not None:
