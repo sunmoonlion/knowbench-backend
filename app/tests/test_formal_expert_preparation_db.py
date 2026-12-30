@@ -52,20 +52,8 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
                 and request.method == "GET"
             )
             calls.append(request.url.path)
-            if request.url.path.endswith("/materials"):
-                return httpx.Response(
-                    200,
-                    json=[
-                        {
-                            "material": {
-                                "material_id": pin["material_id"],
-                                "name": "名册",
-                                "deleted": False,
-                            },
-                            "version": pin,
-                        }
-                    ],
-                )
+            if request.url.path == "/api/internal/v2/user-data/preparation/materials":
+                return httpx.Response(200, json=[{**pin, "name": "名册"}])
             if request.url.path.endswith("/" + pin["material_id"]):
                 if not held:
                     return httpx.Response(404, json={"code": "item_not_found"})

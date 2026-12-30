@@ -293,3 +293,17 @@ async def test_unreadable_receipt_is_not_permission_to_upload(response):
     with pytest.raises(ServiceUnavailableError):
         await kb.personal_receipt("alice", "case")
     assert len(seen) == 1 and seen[0].method == "GET"
+
+
+@pytest.mark.parametrize("bad", [{"version_no": 0}, {"sha256": ""}, {"holding": {}}])
+async def test_preparation_refuses_malformed_or_excess_details(bad):
+    row = {
+        "material_id": "08179746-2d49-439d-b59f-181b06aa553f",
+        "version_no": 1,
+        "sha256": "c" * 64,
+        "name": "样本",
+    }
+    kb, seen, oidc = client(lambda _: httpx.Response(200, json=[row, row | bad]))
+    with pytest.raises(ServiceUnavailableError):
+        await kb.preparation_shelf("user")
+    assert len(seen) == 1 and not oidc.calls

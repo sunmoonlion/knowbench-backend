@@ -13,10 +13,12 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+from pydantic import TypeAdapter
 
 from app.application.errors.exceptions import ServiceUnavailableError
 from app.application.ports.expert_materials import FilingRefused
 from app.application.workbench.reading_drafts import ReadingReference
+from app.domain.workbench.ordinary_expert import MaterialPin
 from app.infrastructure.external.knowbase_client import (
     KnowbaseClient,
     KnowbaseRefused,
@@ -27,6 +29,13 @@ BASE_V2 = "/api/internal/v2/user-data"
 READ = "user-data-read"
 OUTPUT = "user-data-output"
 log = logging.getLogger(__name__)
+
+
+class PreparationMaterial(MaterialPin):
+    name: str
+
+
+_preparation_materials = TypeAdapter(list[PreparationMaterial])
 
 
 class KnowbaseDataV2(KnowbaseClient):
@@ -50,18 +59,19 @@ class KnowbaseDataV2(KnowbaseClient):
                 "Could not verify the original reading"
             ) from exc
 
-    async def preparation_shelf(self, user_token):
-        _, entries, _ = await self._send("GET", "/materials", user_token)
-        return [
-            {
-                "material_id": e["material"]["material_id"],
-                "name": e["material"]["name"],
-                "version_no": e["version"]["version_no"],
-                "sha256": e["version"]["sha256"],
-            }
-            for e in entries
-            if not e["material"]["deleted"]
-        ]
+    async def preparation_shelf(self, user_token: str) -> list[dict[str, Any]]:
+        try:
+            _, entries, _ = await self._send(
+                "GET", "/preparation/materials", user_token
+            )
+            return [
+                e.model_dump(mode="json")
+                for e in _preparation_materials.validate_python(entries)
+            ]
+        except ValueError as exc:
+            raise ServiceUnavailableError(
+                "Could not verify material versions", code="knowbase_unavailable"
+            ) from exc
 
     async def check_planning_column(self, user_token, body):
         path = f"/materials/{_segment(body['material_id'])}/versions/{body['version_no']}/column-check"
