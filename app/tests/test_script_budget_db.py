@@ -1,6 +1,7 @@
 """A restarted or concurrent reconciler settles the original root budget exactly once."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -12,7 +13,10 @@ from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench import script_budget
+from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import IdempotencyConflict
+from app.domain.workbench.execution_receipts import Usage
+from app.domain.workbench.script_pricing import rated_usage
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -46,17 +50,50 @@ async def test_root_script_reservation_and_late_reconciliation(db):
                 and account.local_pending
                 and account.coverage_verified
             )
-    evidence = {"run_id": call_id, "receipt_id": str(uuid4())}
+    raw = {"receipt_id": str(uuid4())}
+    start = datetime.now(UTC)
+    meter = Usage(
+        run_id=call_id,
+        executor_digest=quote["executor_digest"],
+        state="ended",
+        unit="container_second",
+        started_at=start,
+        finished_at=start + timedelta(seconds=12),
+        evidence=raw,
+        evidence_digest=digest(raw),
+    )
+    charge, evidence = rated_usage(quote, call_id, meter)
+    assert charge == Decimal("0.12")
 
-    async def settle(amount):
+    async def settle(amount, proof=evidence):
         async with db() as session:
             await script_budget.settle(
                 WorkbenchRepository(session),
                 OWNER,
                 call_id,
                 amount=Decimal(amount),
-                evidence=evidence,
+                evidence=proof,
             )
+
+    # An identifier alone cannot release the reservation. Neither can a real
+    # meter paired with a different interval, run, or debit.
+    for invalid in (
+        {},
+        {"run_id": call_id, **raw},
+        {**evidence, "seconds": "6"},
+        {**evidence, "meter": {**evidence["meter"], "run_id": str(uuid4())}},
+        {**evidence, "stage": "before_provisioning"},
+    ):
+        with pytest.raises(IdempotencyConflict):
+            await settle(charge, invalid)
+    with pytest.raises(IdempotencyConflict):
+        await settle("0.10")
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        assert set(await repo.script_budget_entries(call_id)) == {"reserve"}
+        task = await repo.get_task(str(call["task_id"]))
+        assert Decimal(task["budget"]["reserved"]) == maximum
+        assert Decimal(task["budget"]["used"]) == 0
 
     with pytest.raises(IdempotencyConflict):
         await settle(maximum + Decimal("0.1"))

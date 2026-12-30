@@ -7,6 +7,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from app.application.ports.workbench import WorkbenchStore
+from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import BudgetExhausted, IdempotencyConflict
 from app.domain.workbench.models import Budget
 
@@ -152,16 +153,22 @@ async def settle(
             return
         # A changed price blocks dispatch. If preparation never crossed the
         # launch boundary, release the original hold at its own price.
-        if "stage" in evidence:
-            quote = held["script_evidence"]
+        quote = (
+            held["script_evidence"]
+            if "stage" in evidence
+            else call["detail"]["script_quote"]
+        )
+        try:
             verify_proof(
                 {"quote": quote, "usage": evidence, "amount": str(amount)},
                 call_id,
                 quote,
                 allow_unstarted=True,
             )
-        else:
-            quote = call["detail"]["script_quote"]
+        except (ValueError, CapabilityError) as exc:
+            raise IdempotencyConflict(
+                "Script usage does not prove the requested charge"
+            ) from exc
         budget = _reserved_budget(task, call, entries, quote)
         await _entry(repo, task, call, "consume", amount, evidence)
         if held["amount"] > amount:
@@ -185,13 +192,16 @@ def verify_proof(
     from app.domain.workbench.execution_receipts import BilledUsage
     from app.domain.workbench.script_pricing import price_record
 
-    if not proof or proof["quote"] != quote:
+    if not proof or proof.get("quote") != quote:
         raise ValueError("Approved tariff and metering proof differ")
-    usage = proof["usage"]
+    usage = proof.get("usage")
+    if not isinstance(usage, dict) or "amount" not in proof:
+        raise ValueError("Missing script usage or amount")
     if allow_unstarted and "stage" in usage:
         if (
             set(usage) != {"run_id", "stage"}
             or str(usage["run_id"]) != str(call_id)
+            or not isinstance(usage["stage"], str)
             or usage["stage"]
             not in {
                 "before_provisioning",
@@ -205,7 +215,7 @@ def verify_proof(
         ):
             raise ValueError("Invalid receipt for a script that never started")
         return Decimal(0)
-    meter = BilledUsage.model_validate(usage["meter"])
+    meter = BilledUsage.model_validate(usage.get("meter"))
     if not allow_unstarted and meter.state == "not_started":
         raise ValueError("A completed delivery requires execution evidence")
     amount, usage = price_record(quote, call_id, meter)
