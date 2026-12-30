@@ -1,5 +1,6 @@
 """Trusted, local facts about this order. No activity or lookup is started here."""
 
+from dataclasses import dataclass
 from typing import Literal, Self
 
 from pydantic import Field, model_validator
@@ -9,6 +10,7 @@ from app.domain.method_contract.quality import Semantics
 from app.domain.method_contract.values import Value, verify_value
 from app.domain.planning.catalog import Catalog
 from app.domain.planning.draft import Draft
+from app.domain.planning.search import Budget
 
 
 class Fact(Closed, frozen=True):
@@ -107,7 +109,15 @@ class Direct(Closed, frozen=True):
     pending: tuple[Key, ...]
 
 
-def direct(d: Draft, catalog: Catalog, window: int) -> tuple[tuple[Direct, ...], bool]:
+@dataclass(frozen=True)
+class Scan:
+    options: tuple[Direct, ...] = ()
+    examined: int = 0
+    checks: int = 0
+    limited: bool = False
+
+
+def direct(d: Draft, catalog: Catalog, budget: Budget) -> Scan:
     """Only whole-version direct grants. Never splice two matches into one result."""
     rules = Semantics(catalog.vocabulary, d.purpose)
     grants: dict[Version, set[str]] = {}
@@ -122,8 +132,8 @@ def direct(d: Draft, catalog: Catalog, window: int) -> tuple[tuple[Direct, ...],
     # Fixed procedures and user-defined branches require explicit evidence in
     # the composition. Output similarity alone cannot settle them.
     if d.cases or any(item.required for item in d.instructions):
-        return (), False
-    examined = 0
+        return Scan()
+    examined = checks = 0
     for method in catalog.methods:
         version = method.version
         if (
@@ -137,11 +147,14 @@ def direct(d: Draft, catalog: Catalog, window: int) -> tuple[tuple[Direct, ...],
             not any(r.covers(a) for r in d.ceiling) for a in method.rights
         ):
             continue
+        if examined >= min(budget.window, budget.choices):
+            return Scan(tuple(options), examined, checks, True)
         examined += 1
-        if examined > window:
-            return tuple(options), True
         exports = []
         for goal in d.outputs:
+            if checks + len(method.outputs) > budget.source_checks:
+                return Scan(tuple(options), examined, checks, True)
+            checks += len(method.outputs)
             hits = [p.key for p in method.outputs if rules.check(p, goal).direct]
             if len(hits) != 1:
                 break
@@ -153,6 +166,9 @@ def direct(d: Draft, catalog: Catalog, window: int) -> tuple[tuple[Direct, ...],
         supplied = []
         pending = []
         for arg in method.inputs:
+            if checks + len(d.inputs) > budget.source_checks:
+                return Scan(tuple(options), examined, checks, True)
+            checks += len(d.inputs)
             hits = [p.key for p in d.inputs if rules.check(p, arg).direct]
             if len(hits) == 1:
                 supplied.append((arg.key, hits[0]))
@@ -169,4 +185,4 @@ def direct(d: Draft, catalog: Catalog, window: int) -> tuple[tuple[Direct, ...],
                 pending=tuple(pending),
             )
         )
-    return tuple(options), False
+    return Scan(tuple(options), examined, checks)

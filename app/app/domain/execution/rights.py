@@ -32,6 +32,7 @@ class ThisPlan(Closed, frozen=True):
     adoption: Digest
     preparation: Digest
     confirmation: Key
+    facts_until: int | None = Field(ge=0)
 
 
 class StepTerms(Closed, frozen=True):

@@ -127,6 +127,9 @@ class Run:
         ):
             self.out.waiting["root"] = "access"
             return self.out
+        if self.commission.stale_facts(self.now):
+            self.out.waiting["root"] = "fact_expired"
+            return self.out
         if not self.log.active:
             self.out.waiting["root"] = self.log.controls[-1].action
             return self.out

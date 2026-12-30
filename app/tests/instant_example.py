@@ -3,7 +3,7 @@
 from commission_example import admitted, value, version
 
 from app.domain.instant.intake import Fact, Order
-from app.domain.instant.strategy import Round
+from app.domain.instant.strategy import Advice, Round
 from app.domain.method_contract.capacity import Capacity, Quota, resources
 from app.domain.method_contract.model import (
     Check,
@@ -14,6 +14,7 @@ from app.domain.method_contract.model import (
     Term,
     Vocabulary,
 )
+from app.domain.planning.approach import Proposal
 from app.domain.planning.catalog import Catalog, PlanningGrant
 from app.domain.planning.draft import Draft
 from app.domain.planning.search import Budget
@@ -232,3 +233,15 @@ def enter(run, cat, fees=None, *, extra=(), limit=100, bind=True):
         for item in items:
             j = e.supply(j, item, a, 11, expected=j.revision)
     return e, j, a
+
+
+def advice(proposal: Proposal) -> Advice:
+    return Advice(
+        proposal=proposal,
+        approved_request=proposal.request.fingerprint(),
+        approval="approve.idea",
+        receipt="model.usage",
+        currency="CNY",
+        limit=3,
+        charge=1,
+    )

@@ -18,6 +18,7 @@ from .decisions import Decision, Gap, Question
 from .draft import Draft
 from .graph import Changes, Need, Pick, check_draft, materialize, roots
 from .reduction import grounded, reusable
+from .seed import RelationHint
 from .sources import Selection, SourceChoices, SourceDecision, SourceLimit, Supply
 
 
@@ -51,6 +52,7 @@ class Result(Closed, frozen=True):
     gaps: tuple[Gap, ...]
     trace: tuple[Trace, ...]
     comparisons: tuple[Selection, ...]
+    hints: tuple[RelationHint, ...]
     scans: int
     examined: int
     source_checks: int
@@ -147,6 +149,16 @@ class Search:
             questions=() if state == "stopped" else tuple(self.questions.values()),
             gaps=tuple(gaps),
             trace=tuple(self.trace),
+            hints=tuple(
+                RelationHint(
+                    needs=tuple(
+                        port.meaning.terms for port in pick.option.method.inputs
+                    ),
+                    produces=pick.option.output.meaning.terms,
+                )
+                for key, pick in self.picks.items()
+                if self.index.task and key in self.returned
+            ),
             comparisons=tuple(self.sources.records.values()),
             scans=self.index.scans,
             examined=self.examined,

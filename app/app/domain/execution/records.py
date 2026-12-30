@@ -36,6 +36,14 @@ class Commission(Closed, frozen=True):
     currency: Key
     limit: Fee
 
+    def stale_facts(self, now: int) -> bool:
+        basis = self.entitlement
+        return (
+            isinstance(basis, ThisPlan)
+            and basis.facts_until is not None
+            and now >= basis.facts_until
+        )
+
 
 class Access(Closed, frozen=True):
     """Current facts for this single commission, supplied by trusted application code."""

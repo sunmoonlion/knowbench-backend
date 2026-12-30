@@ -48,6 +48,7 @@ class Plan(Closed, frozen=True):
     definition: Definition
     routes: tuple[Step, ...] = Field(min_length=1, max_length=100)
     facts: tuple[tuple[Key, Digest], ...] = Field(max_length=64)
+    facts_until: int | None = Field(ge=0)
 
     @model_validator(mode="after")
     def whole(self) -> Self:
@@ -57,6 +58,7 @@ class Plan(Closed, frozen=True):
         distinct(tuple(k for k, _ in self.facts))
         if (
             not root
+            or bool(self.facts) != (self.facts_until is not None)
             or root.tool
             or {r.site: r.method for r in self.routes}
             != {c.key: c.method for c in root.calls}
@@ -135,6 +137,7 @@ class Confirmed(Closed, frozen=True):
                 adoption=self.preparation.plan,
                 preparation=self.seen,
                 confirmation=self.receipt,
+                facts_until=plan.facts_until,
             ),
         )
 

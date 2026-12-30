@@ -1,7 +1,16 @@
 import pytest
 from commission_batches import fleet, roster
 from commission_example import candidate, success, value, verify
-from instant_example import adopted, comparison, enter, leaf, preview, role, sample
+from instant_example import (
+    adopted,
+    advice,
+    comparison,
+    enter,
+    leaf,
+    preview,
+    role,
+    sample,
+)
 
 from app.domain.execution.admission import Confirmed, Refused, Registered
 from app.domain.execution.engine import Engine
@@ -357,4 +366,53 @@ def test_an_independent_grant_cannot_be_substituted_for_a_missing_package_grant(
         request.fingerprint(),
         reply.model_dump_json().encode(),
     )
-    assert plan(edit(run, proposal=p), cat).state == "restricted"
+    assert plan(edit(run, advice=advice(p)), cat).state == "restricted"
+
+
+def test_fact_expiry_after_confirmation_stops_new_work_but_keeps_original_effects():
+    e, j, a = enter(*comparison(), bind=False)
+    item = Input(value=value("raw", 73156), receipt="local-0")
+    with pytest.raises(Refused, match="fact_expired"):
+        e.supply(j, item, a, 100, expected=j.revision)
+    j = e.supply(j, item, a, 99, expected=j.revision)
+    action = next(iter(e.inspect(j, a, 99).ready))
+    with pytest.raises(Refused, match="not_ready"):
+        e.dispatch(j, action, a, 100, expected=j.revision)
+    j, d = e.dispatch(j, action, a, 99, expected=j.revision)
+    view = e.inspect(j, a, 100)
+    assert view.waiting == {"root": "fact_expired"} and view.outstanding == (action,)
+    j = e.record(j, success(d.invocation, charge=1), expected=j.revision)
+    assert j.charges() == (1, 0) and not e.inspect(j, a, 100).outstanding
+
+
+def test_adoption_rechecks_seen_graph_without_searching_again():
+    run, cat = comparison()
+    selected = plan(run, cat)
+    receipt = Adoption(
+        owner=run.order.owner,
+        operation=run.operation,
+        seen=selected.fingerprint(),
+        receipt="own",
+    )
+    other = leaf("later", role("report"), role("raw"))
+    grant = edit(
+        cat.grants[0],
+        method=other.version,
+        receipt="new",
+        registration="extra",
+        use="direct",
+    )
+    current = edit(
+        cat, methods=(*cat.methods, other), grants=(*cat.grants, grant), checked_at=22
+    )
+    assert plan(run, current).state == "direct"
+    actual = adopt(run, selected, receipt, current)
+    assert actual.routes == selected.routes and len(actual.routes) == 3
+    altered = edit(
+        selected,
+        result=edit(
+            selected.result, changes=edit(selected.result.changes, procedure=())
+        ),
+    )
+    with pytest.raises(Refused, match="changed_choice"):
+        adopt(run, altered, edit(receipt, seen=altered.fingerprint()), current)

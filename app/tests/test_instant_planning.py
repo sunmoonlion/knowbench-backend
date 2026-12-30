@@ -1,7 +1,7 @@
 import pytest
 from commission_batches import roster
 from commission_example import value, version
-from instant_example import comparison, leaf, role, sample
+from instant_example import advice, comparison, leaf, role, sample
 
 from app.domain.instant.intake import Order, Pending, specialize
 from app.domain.instant.strategy import plan
@@ -134,10 +134,13 @@ def test_one_order_one_proposal_and_no_automatic_rewrite():
         brief.fingerprint(),
         outline.model_dump_json().encode(),
     )
-    run = run.model_copy(update={"proposal": idea})
+    run = run.model_copy(update={"advice": advice(idea)})
     assert plan(run, cat).state == "review"
     with pytest.raises(ValueError, match="wrong_planning_operation"):
         plan(run.model_copy(update={"operation": "other"}), cat)
+    for charge, state in [(None, "recover"), (4, "budget")]:
+        other = run.advice.model_copy(update={"charge": charge})
+        assert plan(run.model_copy(update={"advice": other}), cat).state == state
     changed = order.model_copy(update={"revision": "edit.2", "facts": ()})
     new_brief = brief.model_copy(update={"draft": changed.request.fingerprint()})
     with pytest.raises(ValueError, match="invalid_task_scope"):
@@ -145,7 +148,7 @@ def test_one_order_one_proposal_and_no_automatic_rewrite():
             run.model_copy(
                 update={
                     "order": changed,
-                    "proposal": idea.model_copy(update={"request": new_brief}),
+                    "advice": advice(idea.model_copy(update={"request": new_brief})),
                 }
             ),
             cat,
@@ -172,3 +175,17 @@ def test_original_matter_not_a_capability_gap(reason, expected):
     assert plan(run.model_copy(update={"order": order}), cat).state == expected
     assert plan(run, cat.model_copy(update={"checked_at": 100})).state == "restricted"
     assert plan(run, cat.model_copy(update={"complete": False})).state == "incomplete"
+
+
+def test_direct_scan_and_composition_share_one_bound():
+    x, y = role("raw"), role("report")
+    run, cat = sample(
+        (leaf("possible", y, x),), (x,), (y,), direct=(leaf("irrelevant", x),)
+    )
+    assert plan(run, cat).state == "review"
+    for tiny in (Budget(choices=1), Budget(source_checks=1)):
+        assert plan(run.model_copy(update={"budget": tiny}), cat).state == "limit"
+    run, cat = sample((), (x,), (y,), direct=(leaf("one", y, x), leaf("another", y, x)))
+    assert plan(run.model_copy(update={"budget": Budget(window=1)}), cat).more_direct
+    assert plan(run, cat.model_copy(update={"complete": False})).more_direct
+    assert not plan(run, cat).more_direct

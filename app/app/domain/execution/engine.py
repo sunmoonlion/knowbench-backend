@@ -128,6 +128,8 @@ class Engine:
                 ):
                     return j
                 raise Refused("conflicting_receipt")
+        if j.commission.stale_facts(now):
+            raise Refused("fact_expired")
         try:
             selected = resolve(j, method, request, facts, receipt, a, now)
         except Unavailable as exc:
@@ -142,6 +144,8 @@ class Engine:
         self._check(j, expected)
         if _duplicate(j.input_history, value):
             return j
+        if j.commission.stale_facts(now):
+            raise Refused("fact_expired")
         if self.order and self.bindings.get(value.value.key) != value.fingerprint():
             raise Refused("changed_prepared_inputs")
         port = next((p for p in self.root.inputs if p.key == value.value.key), None)

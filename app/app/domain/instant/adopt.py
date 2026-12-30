@@ -3,11 +3,14 @@
 from app.domain.execution.admission import Plan, Preparation, Refused
 from app.domain.execution.records import Input
 from app.domain.execution.rights import StepTerms
-from app.domain.method_contract.model import Closed, Definition, Digest, Key, distinct
+from app.domain.method_contract.model import Closed, Digest, Key, distinct
+from app.domain.method_contract.review import Rejected
 from app.domain.method_contract.values import verify_value
 from app.domain.planning.catalog import Catalog
+from app.domain.planning.graph import check_draft
 
-from .strategy import Recommendation, Round, plan
+from .intake import specialize
+from .strategy import Recommendation, Round, blocked, registrations_for, task_index
 
 
 class Adoption(Closed, frozen=True):
@@ -15,19 +18,6 @@ class Adoption(Closed, frozen=True):
     operation: Key
     seen: Digest
     receipt: Key
-
-
-def _definition(proposed: Recommendation) -> Definition:
-    r = proposed.result
-    if (
-        proposed.state != "review"
-        or not r
-        or not r.changes
-        or not r.changes.definition
-        or not r.demand
-    ):
-        raise Refused("not_executable")
-    return r.changes.definition
 
 
 def adopt(
@@ -42,11 +32,38 @@ def adopt(
         or proposed.operation != run.fingerprint()
     ):
         raise Refused("stale_adoption")
-    definition = _definition(proposed)
-    # Fresh checks may have a later timestamp. Neither the chosen implementation
-    # nor its registration or use may change under the original decision.
-    fresh = plan(run, current)
-    if _definition(fresh) != definition or fresh.routes != proposed.routes:
+    # Recheck only the graph the owner saw. New alternatives neither start a
+    # second search nor silently replace a still valid choice.
+    result = proposed.result
+    if (
+        proposed.state != "review"
+        or not result
+        or result.state != "suggested"
+        or not result.changes
+        or not result.changes.definition
+        or not result.demand
+        or not current.complete
+        or blocked(run, current)
+    ):
+        raise Refused("not_executable")
+    changes = result.changes
+    definition = result.changes.definition
+    d, fixed = specialize(order)
+    index = task_index(run, current, d, fixed)
+    try:
+        demand = check_draft(index, definition)
+    except Rejected as exc:
+        raise Refused("changed_choice") from exc
+    root = next(m for m in definition.methods if m.version == definition.root)
+    if (
+        index.basis != result.draft
+        or changes.goal != d.goal
+        or root.calls != changes.procedure
+        or root.exports != changes.exports
+        or demand != result.demand
+        or not proposed.routes
+        or registrations_for(index, root.calls) != proposed.routes
+    ):
         raise Refused("changed_choice")
     return Plan(
         schema_version="sunmoon.instant.1",
@@ -59,6 +76,7 @@ def adopt(
         adoption=decision.receipt,
         definition=definition,
         routes=proposed.routes,
+        facts_until=min((f.expires for f in order.facts), default=None),
         facts=tuple(
             (f.value.key, Input(receipt=f.receipt, value=f.value).fingerprint())
             for f in order.facts
