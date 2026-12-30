@@ -59,6 +59,11 @@ def sent() -> tuple[Engine, Journal, Access, Invocation]:
 def test_lock_and_registration():
     root = Path(model.__file__).resolve().parents[3]
     lock = json.loads((root / "contracts/expert-definition.lock.json").read_text())
+    planner = (root / "app/domain/planning").glob("*.py")
+    assert lock["planning"]["version"] == "sunmoon.planning.1"
+    assert {
+        f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in planner
+    } == lock["planning"]["files"]
     files = Path(model.__file__).parent.glob("*.py")
     assert {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files} == lock[
         "files"
