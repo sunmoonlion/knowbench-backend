@@ -14,6 +14,7 @@ from test_workbench_task_data_db import BOUND
 
 from app.application.workbench.grant_release import GrantReleaser
 from app.application.workbench.ledger import Ledger
+from app.bootstrap.runner import poll
 from app.bootstrap.workbench import workbench_stores
 from app.domain.workbench.errors import UserDataUnavailable
 from app.infrastructure.external.knowbase_client import KnowbaseRefused
@@ -78,14 +79,32 @@ async def test_ended_tasks_hand_their_grants_back_and_failures_wait() -> None:
     assert stores.attempts == ["t-k:down", "t-k:odd", "t-k:limited", "t-k:forbidden"]
 
 
-async def test_the_release_loop_stops_when_asked() -> None:
-    async def release(grant_id: str) -> None:  # pragma: no cover
-        raise AssertionError(grant_id)
-
+async def test_poll_recovers_then_stops_without_an_extra_release(caplog) -> None:
     stop = asyncio.Event()
-    releaser = GrantReleaser(Stores([]), release, interval_seconds=0.01)  # type: ignore[arg-type]
-    running = asyncio.create_task(releaser.run_forever(stop))
-    await asyncio.sleep(0.03)
+    calls = 0
+
+    async def sweep() -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("storage unavailable")
+        stop.set()
+        return 0
+
+    await asyncio.wait_for(poll(stop, "grant release", sweep, 0.01), 1)
+    assert calls == 2
+    assert "grant release iteration failed" in caplog.text
+
+
+async def test_stop_interrupts_long_poll_wait() -> None:
+    started, stop = asyncio.Event(), asyncio.Event()
+
+    async def sweep() -> int:
+        started.set()
+        return 0
+
+    running = asyncio.create_task(poll(stop, "grant release", sweep, 30))
+    await asyncio.wait_for(started.wait(), 1)
     stop.set()
     await asyncio.wait_for(running, 1)
 
@@ -164,6 +183,7 @@ async def test_only_ended_delegations_give_their_grants_back(db, reply) -> None:
     done = reply in ("released", "reclaimed")
     async with db() as s:
         row = await WorkbenchRepository(s).get_task_resolution(task)
+        assert row is not None
         assert bool(row["grants_released_at"]) == done
         if reply in ("ref_invalid", "unknown"):
             assert row["release_note"] == reply

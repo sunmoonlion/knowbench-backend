@@ -136,10 +136,6 @@ def _peer(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
-def _code_as_not_found(exc: WorkbenchError) -> HTTPException:
-    return HTTPException(status_code=exc.http_status, detail=exc.message)
-
-
 def _download_ready(settings) -> AgentDownload:
     release = settings.workbench_agent_download
     if (

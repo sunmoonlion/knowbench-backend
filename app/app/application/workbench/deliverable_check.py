@@ -77,14 +77,6 @@ class DeliverableBytes(Protocol):
         ...
 
 
-class DeliverableDigest(Protocol):
-    async def digest(
-        self, *, owner: str, directory: str | None, path: str
-    ) -> str | None:
-        """那份文件的 sha256；问不到回 None（不挡验收）。"""
-        ...
-
-
 def join_path(directory: str, relative: str) -> str:
     """项目目录是用户电脑上的绝对路径（Windows 反斜杠或 POSIX），成稿路径是项目内相对路径（正斜杠）。"""
     windows = re.match(r"^[A-Za-z]:\\", directory) is not None or directory.startswith(

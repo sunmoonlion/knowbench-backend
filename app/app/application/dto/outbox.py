@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
 
 from pydantic import (
     AwareDatetime,
@@ -74,14 +73,3 @@ class OutboxEvent(BaseModel):
         if len(encoded) > 262_144:
             raise ValueError("outbox event exceeds 256 KiB")
         return self
-
-
-class ClaimedOutboxEvent(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    id: UUID
-    topic: str
-    aggregate_key: str
-    payload: dict[str, Any]
-    headers: dict[str, str]
-    attempt_count: int

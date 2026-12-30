@@ -1721,21 +1721,6 @@ class KnowbotTestConductor:
         # 测完就删这次的目录（账 129），在作者那台电脑上
         await _remove_folder(repo, self.folders, run)
 
-    async def run_forever(self, stop: Any, interval_seconds: float) -> None:
-        """runner 进程里的一条线：隔一会儿推一次在跑的测试、清一次到期的产出。"""
-        import asyncio
-
-        log.info("knowbot test conductor starting interval=%ss", interval_seconds)
-        while not stop.is_set():
-            try:
-                await self.tick()
-            except Exception:  # noqa: BLE001
-                log.exception("knowbot test conductor iteration failed")
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
-            except TimeoutError:
-                pass
-
     async def cleanup(self) -> int:
         """测试产出保留期满：删委托、对话、交回物；取好的产出 30 天后清空；测试结果留着。"""
         async with self.stores() as repo:

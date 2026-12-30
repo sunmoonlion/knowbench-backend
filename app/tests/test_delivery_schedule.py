@@ -83,7 +83,9 @@ async def schedule(db, when, *, key="next"):
 
 
 async def database_time(db):
-    return await sql(db, "SELECT clock_timestamp()")
+    now = await sql(db, "SELECT clock_timestamp()")
+    assert now is not None
+    return now
 
 
 async def future(db):
@@ -98,13 +100,6 @@ async def test_future_message_neither_publishes_nor_takes_worker_lease(db):
     assert await delivery.claim_delivery() is None
     assert await delivery.consume(message_id) is False
     assert await delivery.reconcile() == 0
-    async with db() as s, s.begin():
-        assert (
-            await SqlOutboxRepository().claim_batch(
-                s, owner="test", limit=1, lease_seconds=60
-            )
-            == []
-        )
     assert await sql(db, "SELECT attempt_count FROM outbox_message") == 0
     assert await sql(db, "SELECT count(*) FROM outbox_execution") == 0
     assert await sql(db, "SELECT count(*) FROM inbox_message") == 0
@@ -128,14 +123,21 @@ async def test_due_message_works_after_publisher_advances_transport_backoff(db):
     assert await sql(db, "SELECT value FROM delivery_test_counter") == 1
 
 
-async def test_due_message_also_works_through_repository_claim(db):
+async def test_due_delivery_requires_registered_topic_and_exclusive_lease(db):
     message_id = await schedule(db, await database_time(db) - timedelta(seconds=1))
-    async with db() as s, s.begin():
-        claimed = await SqlOutboxRepository().claim_batch(
-            s, owner="test", limit=1, lease_seconds=60
-        )
-    assert [item.id for item in claimed] == [message_id]
-    assert await runtime(db).consume(message_id)
+    unrelated = DurableTasks(db, handlers={"other.v1": increment})
+    assert await unrelated.claim_delivery() is None
+    assert await sql(db, "SELECT attempt_count FROM outbox_message") == 0
+
+    delivery = runtime(db)
+    claimed = await delivery.claim_delivery()
+    assert claimed is not None and claimed["id"] == message_id
+    assert await runtime(db).claim_delivery() is None
+    await delivery.finish_delivery(claimed)
+    assert await sql(db, "SELECT count(*) FROM inbox_message") == 0
+    assert await delivery.consume(message_id) is True
+    assert await delivery.consume(message_id) is False
+    assert await sql(db, "SELECT value FROM delivery_test_counter") == 1
 
 
 async def test_schedule_is_immutable_idempotent_intent_not_mutable_backoff(db):
@@ -149,15 +151,8 @@ async def test_schedule_is_immutable_idempotent_intent_not_mutable_backoff(db):
     for changed in (when + timedelta(seconds=1), None):
         with pytest.raises(ValueError, match="different intent"):
             await schedule(db, changed)
-    # Neither publishing path nor a direct broker hint can bypass the original timer.
+    # Neither the publisher nor a direct broker hint can bypass the original timer.
     assert await runtime(db).claim_delivery() is None
-    async with db() as s, s.begin():
-        assert (
-            await SqlOutboxRepository().claim_batch(
-                s, owner="test", limit=1, lease_seconds=60
-            )
-            == []
-        )
     assert await runtime(db).consume(message_id) is False
 
 
@@ -207,7 +202,8 @@ async def test_transport_retry_keeps_schedule_and_backoff(db):
     assert await delivery.claim_delivery() is None
     assert await sql(db, "SELECT headers FROM outbox_message") == before
     await due(db)
-    assert (await delivery.claim_delivery())["id"] == message_id
+    item = await delivery.claim_delivery()
+    assert item is not None and item["id"] == message_id
 
 
 @pytest.mark.parametrize("failure", ["body", "commit", None])
@@ -253,6 +249,7 @@ async def test_successor_business_and_inbox_are_one_transaction(db, failure):
     successor = await sql(
         db, "SELECT id FROM outbox_message WHERE deduplication_key='next'"
     )
+    assert successor is not None
     assert await runtime(db).consume(successor) is False
 
 

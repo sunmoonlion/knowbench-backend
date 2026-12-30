@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
@@ -19,13 +18,10 @@ class GrantReleaser:
         self,
         stores: WorkbenchStores,
         release: Callable[[str], Awaitable[None]],
-        *,
-        interval_seconds: float = 30.0,
     ) -> None:
         self.stores = stores
         # 按 ref 交还：knowbase 的 release_run(ref)
         self.release = release
-        self.interval_seconds = interval_seconds
 
     async def sweep(self) -> int:
         async with self.stores() as repo:
@@ -53,15 +49,3 @@ class GrantReleaser:
                 if await repo.finish_run_release(task, ref, generation, outcome):
                     released += 1
         return released
-
-    async def run_forever(self, stop: asyncio.Event) -> None:
-        log.info("grant release starting interval=%ss", self.interval_seconds)
-        while not stop.is_set():
-            try:
-                await self.sweep()
-            except Exception:  # noqa: BLE001 — 这条线不能因为一次出错就停
-                log.exception("grant release sweep failed")
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=self.interval_seconds)
-            except TimeoutError:
-                pass

@@ -1064,13 +1064,11 @@ class DataWaiter:
         knowbase: KnowbaseData,
         supply: SupplyDemands,
         *,
-        interval_seconds: float = 15.0,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.stores = stores
         self.knowbase = knowbase
         self.supply = supply
-        self.interval_seconds = interval_seconds
         self.now = now
 
     async def sweep(self) -> int:
@@ -1145,18 +1143,6 @@ class DataWaiter:
         else:
             log.warning("data wait check failed task=%s code=%s", row["task_id"], code)
             await self._later(row)
-
-    async def run_forever(self, stop: asyncio.Event) -> None:
-        log.info("data waiter starting interval=%ss", self.interval_seconds)
-        while not stop.is_set():
-            try:
-                await self.sweep()
-            except Exception:  # noqa: BLE001 — 这条线不能因为一次出错就停
-                log.exception("data waiter sweep failed")
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=self.interval_seconds)
-            except TimeoutError:
-                pass
 
     async def _check(self, row: dict[str, Any]) -> None:
         task_id = str(row["task_id"])

@@ -670,18 +670,3 @@ class IncubationConductor:
             status,
             error or "",
         )
-
-    async def run_forever(self, stop: Any, interval_seconds: float) -> None:
-        """runner 进程里的一条线：隔一会儿推一次在跑的孵化。"""
-        import asyncio
-
-        log.info("incubation conductor starting interval=%ss", interval_seconds)
-        while not stop.is_set():
-            try:
-                await self.tick()
-            except Exception:  # noqa: BLE001
-                log.exception("incubation conductor iteration failed")
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
-            except TimeoutError:
-                pass

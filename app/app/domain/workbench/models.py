@@ -125,10 +125,3 @@ class InteractionPrompt(Strict):
     subject: dict[str, Any] = Field(default_factory=dict)
     evidence: list[dict[str, Any]] = Field(default_factory=list)
     unknowns: list[str] = Field(default_factory=list)
-
-
-class InteractionResponse(Strict):
-    token: str = Field(min_length=16)
-    decision: str | None = None
-    answer: dict[str, Any] | None = None
-    subject_digest: str | None = None

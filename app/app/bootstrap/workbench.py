@@ -319,25 +319,6 @@ def build_runner(
     )
 
 
-def build_deliverable_check(
-    session_factory: async_sessionmaker[AsyncSession],
-    *,
-    relay_url: str | None,
-    signing_key: str | None,
-    issuer_name: str,
-) -> DeliverableCheck | None:
-    """0022 段 4：成稿硬检查要经会合点服务流问代理；没配会合点或签名私钥就只有软检查（返回 None）。"""
-    if not (relay_url and signing_key):
-        return None
-    from app.application.workbench.deliverable_check import AgentDeliverableCheck
-    from app.application.workbench.tokens import TokenIssuer
-
-    return AgentDeliverableCheck(
-        build_agent_service(relay_url, TokenIssuer(signing_key, issuer=issuer_name)),
-        workbench_stores(session_factory),
-    )
-
-
 def build_deliverable_reader(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -345,7 +326,7 @@ def build_deliverable_reader(
     signing_key: str | None,
     issuer_name: str,
 ) -> AgentDeliverableCheck | None:
-    """SDD 0037：测试的每条用例跑完时经会合点服务流读回成稿；没配会合点或签名私钥就不读（返回 None）。"""
+    """供成稿核查、试跑读回和产出交付使用。缺少会合点或签名密钥时不连接。"""
     if not (relay_url and signing_key):
         return None
     from app.application.workbench.deliverable_check import AgentDeliverableCheck

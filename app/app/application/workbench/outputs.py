@@ -23,7 +23,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 from collections.abc import Callable
@@ -143,13 +142,11 @@ class OutputWriter:
         reader: DeliverableBytes,
         area: OutputArea,
         *,
-        interval_seconds: float = 30.0,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.stores = stores
         self.reader = reader
         self.area = area
-        self.interval_seconds = interval_seconds
         self.now = now
 
     async def sweep(self) -> int:
@@ -181,18 +178,6 @@ class OutputWriter:
             )
             written += 1
         return written
-
-    async def run_forever(self, stop: asyncio.Event) -> None:
-        log.info("output writer starting interval=%ss", self.interval_seconds)
-        while not stop.is_set():
-            try:
-                await self.sweep()
-            except Exception:  # noqa: BLE001 — 这条线不能因为一次出错就停
-                log.exception("output writer sweep failed")
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=self.interval_seconds)
-            except TimeoutError:
-                pass
 
     async def _write(self, row: dict[str, Any]) -> dict[str, Any]:
         task_id = str(row["task_id"])

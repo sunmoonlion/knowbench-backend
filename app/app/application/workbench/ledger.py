@@ -1034,24 +1034,6 @@ class Ledger:
             )
             return True
 
-    async def fail_waiting_data(self, task_id: str, message: str) -> bool:
-        """必填的数据没取到、确认过期、数据服务拒绝：等数据的委托失败，说清缺什么。
-        还没走到等数据的，核验时看到清单失败会打回（TaskRuntime），这里不动。"""
-        async with self.repo.transaction():
-            task = await self.repo.get_task(task_id, for_update=True)
-            if (
-                task["state"] != TaskState.WAITING
-                or task.get("waiting_reason") != WaitingReason.DATA
-            ):
-                return False
-            await self.transition(
-                task_id,
-                TaskState.FAILED,
-                expected_version=int(task["state_version"]),
-                reason={"code": "data_unavailable", "message": message[:500]},
-            )
-            return True
-
     async def request_cancel(
         self,
         task_id: str,

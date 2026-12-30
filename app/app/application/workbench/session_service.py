@@ -376,17 +376,6 @@ class SessionService:
         await self.repo.bind_interrupt(owner, row["request_id"], command)
         return command
 
-    async def assert_runtime_may_drive(
-        self, session_id: str, *, task_id: str
-    ) -> dict[str, Any]:
-        session = await self.repo.get_session(session_id)
-        if (
-            session["wheel"] != Wheel.runtime
-            or str(session["active_task_id"]) != task_id
-        ):
-            raise WheelHeldByOther("the user holds the wheel", session_id=session_id)
-        return session
-
     async def preview_turn_models(
         self,
         owner: str,

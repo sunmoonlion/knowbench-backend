@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,10 +32,6 @@ def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
-def _exists(rel: str) -> bool:
-    return (ROOT / rel).exists()
-
-
 @dataclass(frozen=True)
 class Dormant:
     name: str
@@ -46,62 +41,10 @@ class Dormant:
     still_dormant: Callable[[], bool]
 
 
-def _grep_files(pattern: str, *, where: str = "app") -> list[str]:
-    """返回 where 下命中 pattern 的文件（仓库相对路径，已排序）。
-
-    用「命中文件集合等于某个确定清单」而不是「计数等于 N」——
-    计数会在文件改名后仍然凑巧相等，集合不会。
-    """
-    rx = re.compile(pattern)
-    base = ROOT / where
-    if not base.exists():
-        return []
-    return sorted(
-        str(p.relative_to(ROOT))
-        for p in base.rglob("*.py")
-        if "__pycache__" not in p.parts and rx.search(p.read_text(encoding="utf-8"))
-    )
-
-
-def _mounted_paths(prefix: str) -> list[str]:
-    """create_app() 实际挂出来的、以 prefix 开头的路由。
-
-    不要用文本匹配代替：router 前缀往往写在被引入的模块里，
-    对 routes.py grep 会漏掉，判据就成了永远通过的空转。
-    """
-    from fastapi.routing import APIRoute
-
-    from app.bootstrap.api import create_app
-
-    return [
-        r.path
-        for r in create_app().routes
-        if isinstance(r, APIRoute) and r.path.startswith(prefix)
-    ]
-
-
 def _domain_dirs() -> list[Path]:
     return [ROOT / "app/domain" / d for d in ("models", "repositories", "services")]
 
 
-# 只认**共享（模板）**的 Outbox 符号。实例仓可能有自己的领域 outbox
-# （如 knowfeed 的 DeliveryOutboxMessage，它是在用的），不能一见 "outbox" 就算命中。
-# 词边界让 \bOutboxMessage\b 不会匹配到 DeliveryOutboxMessage。
-_SHARED_OUTBOX = re.compile(
-    r"\b(OutboxPublisher|OutboxRepository|SqlOutboxRepository"
-    r"|OutboxMessage|InboxMessage)\b"
-)
-
-
-def _shared_outbox_used_by_services() -> bool:
-    return any(
-        _SHARED_OUTBOX.search(p.read_text(encoding="utf-8"))
-        for p in (ROOT / "app/application/services").rglob("*.py")
-    )
-
-
-# 2026-09-29：旧运行时（2026-07 的 LangGraph 智能体运行时）已按所有者的决定删除，
-# 关于它的七条声明一并删去。它们说的能力不是「接上了」，而是不存在了。
 DORMANT: tuple[Dormant, ...] = (
     Dormant(
         name="domain/{models,repositories,services} 仍是模板空壳",
