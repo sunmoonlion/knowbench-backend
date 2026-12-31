@@ -9,5 +9,5 @@ QUERY_BINDINGS = {
     "read_facts": (2, "facts.read"),
     "read_input": (1, "inputs.read"),
     "read_method_input": (1, "method.inputs.read"),
-    "search_evidence": (1, "evidence.search"),
+    "search_evidence": (2, "evidence.search"),
 }
