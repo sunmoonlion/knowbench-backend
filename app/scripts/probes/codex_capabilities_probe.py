@@ -6,6 +6,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import uuid4
 
 captures = []
 mcp_events = []
@@ -59,7 +60,7 @@ class Handler(BaseHTTPRequestHandler):
         msg = json.loads(raw)
         if self.path == "/v1/responses":
             captures.append(msg)
-            rid = "resp_" + str(len(captures))
+            rid = "resp_" + uuid4().hex
             item = self.response_item(rid)
             events = [
                 {"type": "response.created", "response": {"id": rid}},

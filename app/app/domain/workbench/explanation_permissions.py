@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, Field
 
-from app.domain.workbench.bounded_turn import PersonalOffer
+from app.domain.personal_turn import PersonalOffer
 from app.domain.workbench.formal_method_generated import Strict
 from app.domain.workbench.program_assistance import (
     AssistanceApproval,

@@ -25,7 +25,7 @@ def production_settings(**overrides: object) -> Settings:
         "allowed_hosts": "admin.example.test,web.example.test",
     }
     values.update(overrides)
-    return Settings(**values)
+    return Settings.model_validate(values)
 
 
 def test_one_settings_root_exposes_isolated_browser_profiles() -> None:
@@ -48,15 +48,17 @@ def test_one_settings_root_exposes_isolated_browser_profiles() -> None:
 
 
 def test_database_urls_preserve_driver_ssl_policy() -> None:
-    settings = Settings(
-        _env_file=None,
-        database_url=(
-            "postgresql://tpl:secret@postgresql:5432/tpl?"
-            "sslmode=disable&application_name=tpl"
-        ),
-        migration_database_url=(
-            "postgresql://migrator:secret@postgresql:5432/tpl?sslmode=require"
-        ),
+    settings = Settings.model_validate(
+        dict(
+            _env_file=None,
+            database_url=(
+                "postgresql://tpl:secret@postgresql:5432/tpl?"
+                "sslmode=disable&application_name=tpl"
+            ),
+            migration_database_url=(
+                "postgresql://migrator:secret@postgresql:5432/tpl?sslmode=require"
+            ),
+        )
     )
     assert settings.database_url == (
         "postgresql+asyncpg://tpl:secret@postgresql:5432/tpl?ssl=disable&application_name=tpl"
@@ -116,8 +118,21 @@ def test_web_return_to_allowlist_and_admin_root_policy_are_explicit() -> None:
         "/en/login",
         "/zh-CN/workbench/methods",
         "/en/workbench/methods",
+        "/zh-CN/workbench/usage",
+        "/en/workbench/usage",
     )
     for language in ("zh-CN", "en"):
+        usage = f"/{language}/workbench/usage"
+        original = usage + "/2c0584ad-326a-4736-923c-b841abe61275"
+        assert settings._path_is_allowed(original, usage)
+        for invalid in (
+            usage,
+            usage + "/other",
+            original + "?ref=x",
+            original + "/new",
+            original + "#grant",
+        ):
+            assert not settings._path_is_allowed(invalid, usage)
         target = f"/{language}/workbench/methods"
         assert settings._path_is_allowed(target, target)
         for suffix in ("?ref=other", "/new", "/../settings", "#grant"):
@@ -133,7 +148,7 @@ def test_reference_adapter_and_weak_algorithms_fail_closed() -> None:
     with pytest.raises(ValueError, match="REFERENCE_INTERACTION_ENABLED"):
         production_settings(reference_interaction_enabled=True)
     with pytest.raises(ValueError, match="asymmetric"):
-        Settings(_env_file=None, auth_allowed_algorithms="HS256")
+        Settings.model_validate({"_env_file": None, "auth_allowed_algorithms": "HS256"})
 
 
 def test_same_backend_downstream_target_is_rejected() -> None:

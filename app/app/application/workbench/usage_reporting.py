@@ -109,9 +109,8 @@ async def deliver(queue: UsageQueue, client: UsageClient) -> bool:
         return True
 
     try:
-        result = await client.send(record, lookup=True) if row["attempts"] > 1 else None
-        if result is None:
-            result = await client.send(record, lookup=False)
+        # A missing acknowledgement does not prove the original send failed.
+        result = await client.send(record, lookup=row["attempts"] > 1)
         if not result or not verified_receipt({**row, "ack": result}):
             raise ValueError("Unrelated usage receipt")
     except (ValueError, OSError, ServiceUnavailableError, BadGatewayError):

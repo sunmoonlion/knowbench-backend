@@ -12,13 +12,14 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from app.application.ports.workbench import WorkbenchStore
+from app.application.ports.workbench import ReadExcerpt, WorkbenchStore
 from app.application.workbench.collaboration_runtime import check_review_rules
 from app.application.workbench.default_agent import verify_instruction_duty
 from app.application.workbench.instruction_models import resolve_models
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
 from app.application.workbench.trial_models import approved_trial, check_route
+from app.domain.organization_delivery import ORGANIZE
 from app.domain.workbench.ai_roles import EXECUTOR, Role, instruction_role
 from app.domain.workbench.bounded_turn import (
     BOUNDED_TURNS,
@@ -95,7 +96,9 @@ class InstructionRequests:
         prices: PriceList,
         default_url: str,
         credentials: Sequence[dict[str, Any]],
+        read_excerpt: ReadExcerpt | None = None,
     ) -> None:
+        self.read_excerpt = read_excerpt
         self.formal, self.repo = formal, formal.repo
         self.owner, self.routes = str(owner), routes
         self.provider, self.model = provider, model
@@ -115,6 +118,7 @@ class InstructionRequests:
         model: str,
         prices: PriceSource,
         default_url: str,
+        read_excerpt: ReadExcerpt | None = None,
     ) -> InstructionRequests:
         # Do not narrow the catalog to a personal preference. The same host
         # must be able to recheck an earlier decision after preferences change.
@@ -127,6 +131,7 @@ class InstructionRequests:
             await resolve_prices(prices),
             default_url,
             await formal.repo.list_credentials(owner),
+            read_excerpt,
         )
 
     def at_rates(self, quotes: Sequence[dict[str, Any]]) -> InstructionRequests:
@@ -187,6 +192,12 @@ class InstructionRequests:
         *,
         grants: TaskGrants | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if task.get("pack_source") == ORGANIZE:
+            from app.application.workbench.library_organization import (
+                approved_job as library_job,
+            )
+
+            return await library_job(self, owner, task, caller)
         if task.get("pack_source") == SKILL_SUGGESTIONS:
             from app.application.workbench.skill_suggestions import (
                 approved_job as suggestion_job,

@@ -18,6 +18,7 @@ from app.domain.workbench.ai_roles import DEFAULT_MODEL
 from app.domain.workbench.errors import Forbidden, WorkbenchError
 from app.domain.workbench.pricing import Usage
 from app.infrastructure.external.model_rates import model_prices
+from app.infrastructure.external.organization_reader import read_excerpt
 from app.infrastructure.storage.postgres import get_db_session
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.endpoints.knowbot_runtime_routes import FormalService
@@ -106,6 +107,7 @@ async def claim(binding: Binding, form: Claim, formal: FormalService):
             or DEFAULT_MODEL.provider,
             model=settings.workbench_sandbox_model or DEFAULT_MODEL.model,
             prices=model_prices,
+            read_excerpt=read_excerpt,
             default_url=settings.workbench_sandbox_provider_base_url,
         )
         url, body = await svc.claim(

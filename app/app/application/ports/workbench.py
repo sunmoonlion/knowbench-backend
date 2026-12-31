@@ -21,6 +21,7 @@ from app.application.ports.program_assistance import ProgramAssistanceStore
 from app.application.ports.program_choices import ProgramChoices
 from app.application.ports.programs import ProgramStore
 from app.application.ports.resource_center import ResourceCenterStore
+from app.domain.organization_delivery import Account, Excerpt, Release
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.commission_budget import CommissionBudget
 from app.domain.workbench.connection_credentials import Credential
@@ -45,6 +46,7 @@ NotificationHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
 ServerRequestHandler = Callable[[Any, str, dict[str, Any]], Awaitable[None]]
 
 
+ReadExcerpt = Callable[[Release], Awaitable[Excerpt]]
 COMMAND_BATCH = 20
 
 
@@ -789,6 +791,10 @@ class WorkbenchStore(
     async def execution_source(
         self, session_id: str, event_id: str, owner: str
     ) -> dict | None: ...
+
+    async def organization_meter(
+        self, owner: str, reference: UUID
+    ) -> dict[str, Any] | None: ...
 
     async def usage_origins(
         self,
@@ -1596,6 +1602,10 @@ class WorkbenchStore(
         ...
 
     # ---------- 作为运行方跑分身测试（SDD 0027 §3.4）----------
+    async def organization_owner(self, account: Account) -> str | None: ...
+
+    async def organization_task(self, operation: UUID) -> dict[str, Any] | None: ...
+
     async def actor_for_subject(self, subject: str) -> str | None:
         """Casdoor 用户 id → 本地 actor id（测试在作者的账号下跑时用）；没登录过就是 None。"""
         ...

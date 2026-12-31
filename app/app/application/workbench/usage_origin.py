@@ -1,4 +1,4 @@
-"""Resolve one owner's confirmed charge to a visible conversation or an exact trial."""
+"""Resolve one owner's confirmed charge to a visible conversation, trial or organization request."""
 
 from typing import Literal
 from uuid import UUID
@@ -39,7 +39,23 @@ class TrialOrigin(BaseModel):
     target: ProgramTarget | DraftTarget
 
 
-UsageOrigin = ConversationOrigin | TrialOrigin
+class OrganizationOrigin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["library-organize"] = "library-organize"
+    receipt: BillingReceipt
+    operation: UUID
+
+
+async def organization_bill(
+    repo: WorkbenchStore, owner: str, reference: UUID
+) -> OrganizationOrigin | None:
+    row = await repo.organization_meter(owner, reference)
+    if row and (proof := verified_receipt(row)):
+        return OrganizationOrigin(receipt=proof, operation=row["operation"])
+    return None
+
+
+UsageOrigin = ConversationOrigin | TrialOrigin | OrganizationOrigin
 _SOURCE = TypeAdapter(ProgramSource)
 
 
@@ -83,7 +99,10 @@ async def _trial_origin(
 async def usage_origin(repo: WorkbenchStore, owner: str, reference: str) -> UsageOrigin:
     rows = await repo.usage_origins(owner, reference=reference)
     if not rows:
-        return await _trial_origin(repo, owner, UUID(reference))
+        ref = UUID(reference)
+        return await organization_bill(repo, owner, ref) or await _trial_origin(
+            repo, owner, ref
+        )
     if len(rows) != 1 or not (receipt := verified_receipt(rows[0])):
         raise NotFound("Usage receipt not found")
     row = rows[0]

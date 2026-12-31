@@ -8,11 +8,10 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+from app.domain.personal_turn import PersonalOffer, TurnReceipt
 from app.domain.workbench.bounded_turn import (
     MCP_WORDING,
     BoundedTurn,
-    PersonalOffer,
-    TurnReceipt,
 )
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.operation_labels import Wording

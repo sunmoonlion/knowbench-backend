@@ -9,8 +9,9 @@ from uuid import UUID
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.collaboration_runtime import runtime
 from app.application.workbench.ledger import Ledger
+from app.domain.personal_turn import PersonalOffer
 from app.domain.workbench.ai_roles import EXECUTOR, Role
-from app.domain.workbench.bounded_turn import BoundedTurn, PersonalOffer
+from app.domain.workbench.bounded_turn import BoundedTurn
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
@@ -18,6 +19,7 @@ from app.domain.workbench.states import TASK_TERMINAL, TaskState
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
     from app.application.workbench.instruction_requests import InstructionRequests
+    from app.domain.workbench.library_organization import OrganizationTurn
     from app.domain.workbench.program_assistance import AssistanceRequest, ProgramTurn
     from app.domain.workbench.skill_suggestions import SuggestionRequest, SuggestionTurn
     from app.domain.workbench.wording_turn import WordingTurn
@@ -129,6 +131,19 @@ def release_basis(
     )
 
 
+def executor_terms(route: dict[str, Any], name: str, basis: str) -> dict[str, Any]:
+    return dict(
+        basis=basis,
+        role="executor",
+        version=EXECUTOR.version,
+        connection=name,
+        destination=route["base_url"] + "/responses",
+        price_as_of=route["as_of"],
+        payer="personal_external",
+        **{k: route[k] for k in ("provider", "model", "currency", "maximum")},
+    )
+
+
 async def release_offer[Offer: PersonalOffer](
     svc: Capabilities,
     owner: str,
@@ -141,17 +156,7 @@ async def release_offer[Offer: PersonalOffer](
     route, sandbox, name = await executor_quote(svc, owner)
     basis = release_basis(origin, owner, target, request, material, route, sandbox)
     offer = offer_type.model_validate(
-        dict(
-            basis=basis,
-            material=material,
-            role="executor",
-            version=EXECUTOR.version,
-            connection=name,
-            destination=route["base_url"] + "/responses",
-            price_as_of=route["as_of"],
-            payer="personal_external",
-            **{k: route[k] for k in ("provider", "model", "currency", "maximum")},
-        )
+        dict(material=material, **executor_terms(route, name, basis))
     )
     return offer, route, sandbox
 
@@ -159,7 +164,7 @@ async def release_offer[Offer: PersonalOffer](
 async def measured_turn(
     repo: WorkbenchStore,
     task: dict[str, Any],
-    snap: ProgramTurn | SuggestionTurn | WordingTurn,
+    snap: ProgramTurn | SuggestionTurn | WordingTurn | OrganizationTurn,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Preserve pending charges even if the original task reached a terminal state."""
     attempts = await repo.list_attempts(str(task["id"]))

@@ -1,6 +1,7 @@
 """Correlate the owner's receipts to their original session or individual resource operation."""
 
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +22,35 @@ _ORIGINAL_METER = """
 
 class UsageOrigins:
     session: AsyncSession
+
+    async def organization_meter(
+        self, owner: str, reference: UUID
+    ) -> dict[str, Any] | None:
+        # A billing link can identify the original library request, never its private session.
+        row = (
+            (
+                await self.session.execute(
+                    text(f"""
+            SELECT o.ref,o.occurred,o.fact,o.ack,t.idempotency_key AS operation
+            FROM workbench_usage_outbox o
+            {_ORIGINAL_METER}
+            JOIN workbench_attempts a ON a.id=o.ref
+            JOIN workbench_tasks t ON t.id=a.task_id AND t.owner_actor_id=o.owner
+            JOIN workbench_sessions s ON s.id=t.session_id AND s.owner_actor_id=o.owner
+            WHERE o.ref=:ref AND o.owner=:owner AND o.ack->>'nature'='provider_estimate'
+              AND o.fact->>'kind'='instruction' AND a.session_id=s.id
+              AND t.pack_source='library-organize' AND t.profile_id=t.pack_source
+              AND s.origin=t.pack_source AND t.project_id IS NULL AND s.project_id IS NULL
+              AND t.pack_snapshot->>'owner'=o.owner::text
+              AND t.idempotency_key=t.pack_snapshot#>>'{{request,operation_id}}'
+        """),
+                    dict(owner=owner, ref=reference),
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return dict(row) if row else None
 
     async def usage_origins(
         self,

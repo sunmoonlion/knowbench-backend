@@ -33,6 +33,8 @@ from app.infrastructure.security.oidc import OidcProviderClient
 from core.config import Settings, get_settings
 
 Relation = Literal[
+    "library-quote",
+    "library-organize",
     "service-handoff",
     "service-receipt",
     "testrun",
@@ -46,6 +48,8 @@ RELATION_CALLERS: dict[str, frozenset[str]] = {
     "function-publish": frozenset(
         {"knowbase", "knowbench", "knowfeed", "knowlab", "knowmart"}
     ),
+    "library-quote": frozenset({"knowbase"}),
+    "library-organize": frozenset({"knowbase"}),
     "service-handoff": frozenset({"knowservice"}),
     "service-receipt": frozenset({"knowservice"}),
     "method-delivery": frozenset({"knowmart"}),
@@ -268,6 +272,18 @@ async def require_service_handoff(
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> ServiceCaller:
     return await relation_verifier("service-handoff").verify(_bearer(authorization))
+
+
+async def require_library_quote(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> ServiceCaller:
+    return await relation_verifier("library-quote").verify(_bearer(authorization))
+
+
+async def require_library_organization(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> ServiceCaller:
+    return await relation_verifier("library-organize").verify(_bearer(authorization))
 
 
 async def require_answer_receipt(

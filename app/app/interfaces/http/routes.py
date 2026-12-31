@@ -32,6 +32,9 @@ from app.interfaces.http.internal.followup import router as followup_router
 from app.interfaces.http.internal.instruction_control import (
     router as instruction_control_router,
 )
+from app.interfaces.http.internal.library_organization import (
+    router as organization_router,
+)
 from app.interfaces.http.internal.owner_subscriptions import (
     router as subscriptions_router,
 )
@@ -92,6 +95,7 @@ router.include_router(preferences_router)
 router.include_router(followup_router)
 router.include_router(handoff_router)
 router.include_router(answer_router)
+router.include_router(organization_router)
 router.include_router(visit_topics_router)
 router.include_router(visits_router)
 router.include_router(issues_router)

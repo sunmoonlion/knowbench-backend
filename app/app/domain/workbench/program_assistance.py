@@ -5,11 +5,10 @@ from uuid import UUID
 
 from pydantic import Field, ValidationError, model_validator
 
+from app.domain.personal_turn import PersonalOffer, TurnReceipt
 from app.domain.workbench.bounded_turn import (
     PROGRAM_ASSISTANCE,
     BoundedTurn,
-    PersonalOffer,
-    TurnReceipt,
 )
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_method_generated import Strict

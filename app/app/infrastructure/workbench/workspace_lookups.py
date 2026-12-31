@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.organization_delivery import Account
 from app.domain.workbench.errors import NotFound, TestManagedInKnowlab
 from app.infrastructure.workbench.owner_visibility import (
     internal_or_retired_session,
@@ -140,6 +141,26 @@ class WorkspaceLookups:
         return await self._workspace_row(
             "sandbox", sandbox_id, owner_actor_id, for_update
         )
+
+    async def organization_owner(self, account: Account) -> str | None:
+        user = await self.session.scalar(
+            text("""
+            SELECT id FROM auth_user WHERE issuer=:iss AND subject=:sub
+               AND active AND surface='web' FOR SHARE
+        """),
+            dict(iss=account.issuer, sub=account.subject),
+        )
+        return str(user) if user else None
+
+    async def organization_task(self, operation: UUID) -> dict[str, Any] | None:
+        task = await self.session.scalar(
+            text("""
+            SELECT id FROM workbench_tasks
+             WHERE pack_source='library-organize' AND idempotency_key=:op
+        """),
+            dict(op=str(operation)),
+        )
+        return await self.get_task(str(task)) if task else None
 
     async def actor_for_subject(self, subject: str) -> str | None:
         r = await self.session.execute(

@@ -193,3 +193,37 @@ async def test_unexpected_failure_leaves_lease_and_does_not_classify_evidence(db
             and row.issue == "awaiting_ack"
         )
     assert await queue.claim() is None
+
+
+async def test_unconfirmed_report_with_no_matching_ack_stays_lookup_only(db):
+    _, _, session = await seed(db)
+    ref, _, _ = await record(db, session)
+    queue = UsageQueue(db)
+
+    class Unconfirmed(Receiver):
+        async def send(self, record, *, lookup):
+            assert record.reference == ref
+            self.lookups.append(lookup)
+            if not lookup:
+                raise TimeoutError
+            return None
+
+    receiver = Unconfirmed()
+    assert await deliver(queue, receiver)
+    async with db() as s, s.begin():
+        await s.execute(
+            text("UPDATE workbench_usage_outbox SET next_check=now() WHERE ref=:ref"),
+            {"ref": ref},
+        )
+    assert await deliver(queue, receiver)
+    assert receiver.lookups == [False, True]
+    async with db() as s:
+        assert (
+            await s.scalar(
+                text(
+                    "SELECT issue FROM workbench_usage_outbox WHERE ref=:ref AND ack IS NULL"
+                ),
+                {"ref": ref},
+            )
+            == "check_original"
+        )

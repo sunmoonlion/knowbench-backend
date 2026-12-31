@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
 
+from app.domain.organization_delivery import ORGANIZE
 from app.domain.workbench.bounded_turn import (
     MCP_WORDING,
     PROGRAM_ASSISTANCE,
@@ -94,7 +95,7 @@ def role_models() -> list[dict[str, str]]:
 
 
 def instruction_role(phase: str | None, *, purpose: str | None = None) -> Role:
-    if purpose in (MCP_WORDING, PROGRAM_ASSISTANCE, SKILL_SUGGESTIONS):
+    if purpose in (MCP_WORDING, PROGRAM_ASSISTANCE, SKILL_SUGGESTIONS, ORGANIZE):
         if phase is not None:
             raise RoleUnavailable()
         return EXECUTOR

@@ -1,18 +1,24 @@
 """An approved inference without a workspace, attached files or tool authority."""
 
-from datetime import datetime
 from typing import Any, ClassVar, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
+from app.domain.organization_delivery import ORGANIZE
 from app.domain.workbench.capabilities import CapabilityError, digest
 
 SERVICE_ANSWER = "service-answer"
 MCP_WORDING = "mcp-wording"
 PROGRAM_ASSISTANCE = "program-assist"
 SKILL_SUGGESTIONS = "skill-suggest"
-BOUNDED_TURNS = (SERVICE_ANSWER, MCP_WORDING, PROGRAM_ASSISTANCE, SKILL_SUGGESTIONS)
+BOUNDED_TURNS = (
+    SERVICE_ANSWER,
+    MCP_WORDING,
+    PROGRAM_ASSISTANCE,
+    SKILL_SUGGESTIONS,
+    ORGANIZE,
+)
 
 
 def same_turn(first, second):
@@ -57,34 +63,3 @@ class BoundedTurn(BaseModel):
         ):
             raise CapabilityError("Instruction does not match its original approval")
         return snap
-
-
-class PersonalOffer(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    basis: str = Field(pattern="^[a-f0-9]{64}$")
-    role: Literal["executor"]
-    version: str
-    provider: str
-    model: str
-    connection: str
-    destination: str
-    maximum: str
-    currency: Literal["CNY"]
-    price_as_of: str
-    payer: Literal["personal_external"]
-
-
-class TurnReceipt(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    revision: int
-    operation_id: UUID
-    task_id: UUID
-    attempt_id: UUID | None
-    meter: Literal["not_called", "pending", "measured"]
-    estimated: str | None
-    currency: Literal["CNY"]
-    maximum: str
-    provider: str
-    model: str
-    tokens: dict[str, int] | None
-    request_time: datetime

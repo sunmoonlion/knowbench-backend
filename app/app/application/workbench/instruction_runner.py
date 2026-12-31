@@ -10,6 +10,7 @@ from uuid import UUID
 
 from app.application.ports.workbench import (
     AppServerError,
+    ReadExcerpt,
     WorkbenchStore,
     WorkbenchStores,
 )
@@ -32,6 +33,7 @@ from app.application.workbench.provisioning import (
     ProvisioningUnavailable,
 )
 from app.application.workbench.tokens import TokenIssuer
+from app.domain.organization_delivery import ORGANIZE
 from app.domain.workbench.bounded_turn import (
     BOUNDED_TURNS,
     MCP_WORDING,
@@ -106,8 +108,10 @@ class InstructionRunner:
         model: str,
         prices: PriceSource,
         default_url: str,
+        read_excerpt: ReadExcerpt | None = None,
         credential_cipher: Fernet | None = None,
     ) -> None:
+        self.read_excerpt = read_excerpt
         self.provider = provider
         self.credential_cipher = credential_cipher
         self.stores, self.formal, self.units, self.connector, self.issuer = (
@@ -144,6 +148,7 @@ class InstructionRunner:
             model=self.model,
             prices=self.prices,
             default_url=self.default_url,
+            read_excerpt=self.read_excerpt,
         )
 
     async def start(self, task_id: str) -> tuple[str, str] | None:
@@ -425,6 +430,12 @@ class InstructionRunner:
                         from app.domain.workbench.program_assistance import ProgramTurn
 
                         ProgramTurn.load(task).validate_output(outputs)
+                    elif task.get("pack_source") == ORGANIZE:
+                        from app.domain.workbench.library_organization import (
+                            OrganizationTurn,
+                        )
+
+                        OrganizationTurn.load(task).validate_output(outputs)
                     elif task.get("pack_source") == SKILL_SUGGESTIONS:
                         from app.domain.workbench.skill_suggestions import (
                             SuggestionTurn,

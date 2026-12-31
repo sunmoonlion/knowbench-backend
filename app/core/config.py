@@ -212,7 +212,8 @@ class Settings(BaseSettings):
     web_auth_default_return_to: str = "/zh-CN/dashboard"
     web_auth_allowed_return_paths: str = (
         "/zh-CN/resume,/en/resume,/zh-CN/dashboard,/en/dashboard,/zh-CN/login,/en/login,"
-        "/zh-CN/workbench/methods,/en/workbench/methods"
+        "/zh-CN/workbench/methods,/en/workbench/methods,"
+        "/zh-CN/workbench/usage,/en/workbench/usage"
     )
     web_frontend_default_locale: str = "zh-CN"
 
@@ -681,6 +682,14 @@ class Settings(BaseSettings):
         path = urlsplit(value).path
         if allowed == "/":
             return path.startswith("/")
+        if allowed.endswith("/workbench/usage"):
+            return bool(
+                re.fullmatch(
+                    re.escape(allowed)
+                    + r"/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",
+                    value,
+                )
+            )
         if allowed.endswith("/workbench/methods"):
             return value == allowed
         return path == allowed or path.startswith(f"{allowed.rstrip('/')}/")

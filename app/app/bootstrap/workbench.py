@@ -35,6 +35,7 @@ from app.domain.workbench.ai_roles import DEFAULT_MODEL
 from app.domain.workbench.pricing import PriceList
 from app.infrastructure.external.knowmart_client import KnowmartSummonClient
 from app.infrastructure.external.model_rates import model_prices
+from app.infrastructure.external.organization_reader import read_excerpt
 from app.infrastructure.workbench.agent_release import S3ReleaseStore
 from app.infrastructure.workbench.app_server_client import (
     AppServerClient,
@@ -273,6 +274,7 @@ def build_runner(
         provider=settings.workbench_sandbox_model_provider or DEFAULT_MODEL.provider,
         model=settings.workbench_sandbox_model or DEFAULT_MODEL.model,
         prices=prices or model_prices,
+        read_excerpt=read_excerpt,
         default_url=settings.workbench_sandbox_provider_base_url,
         credential_cipher=Fernet(settings.workbench_credential_key.encode())
         if settings.workbench_credential_key
@@ -525,6 +527,7 @@ def capability_service(
             prices=partial(model_prices, connection="platform")
             if maintenance
             else model_prices,
+            read_excerpt=read_excerpt,
             default_url=settings.workbench_sandbox_provider_base_url,
         )
     return Capabilities(

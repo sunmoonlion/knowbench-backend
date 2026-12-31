@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from pydantic import ConfigDict, StrictInt
 
+from app.domain.organization_delivery import ORGANIZE
 from app.domain.workbench.ai_roles import instruction_role
 from app.domain.workbench.bounded_turn import (
     MCP_WORDING,
@@ -21,6 +22,10 @@ from app.domain.workbench.provider_url import validate_provider_base_url
 
 def instruction_guidance(job):
     role = instruction_role(job["input"].get("phase"), purpose=job.get("purpose"))
+    if job.get("purpose") == ORGANIZE:
+        from app.domain.workbench.library_organization import GUIDANCE as organize
+
+        return role.instruction + organize
     if job.get("purpose") == SKILL_SUGGESTIONS:
         from app.domain.workbench.skill_suggestions import GUIDANCE
 
