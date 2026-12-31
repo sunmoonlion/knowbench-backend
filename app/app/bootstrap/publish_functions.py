@@ -11,22 +11,18 @@ from core.config import get_settings
 
 async def publish_revision(client, revision):
     path = f"/api/internal/v1/method-skill-center/functions/{revision.name}/{revision.version}"
-    for delay in (0.25, 0.5, None):
-        try:
-            receipt = await client.request_json(
-                "PUT",
-                path,
-                operation_id=revision.digest,
-                json_body=revision.contract.model_dump(),
-            )
-        except ServiceUnavailableError:
-            if delay is None:
-                raise
-            await asyncio.sleep(delay)
-            continue
-        if receipt != revision.model_dump():
-            raise ValueError("KnowBench returned a different function revision")
-        return revision.digest
+    try:
+        receipt = await client.request_json(
+            "PUT",
+            path,
+            operation_id=revision.digest,
+            json_body=revision.contract.model_dump(),
+        )
+    except ServiceUnavailableError:
+        receipt = await client.request_json("GET", path, operation_id=revision.digest)
+    if receipt != revision.model_dump():
+        raise ValueError("KnowBench returned a different function revision")
+    return revision.digest
 
 
 async def publish_workbench_functions(client):

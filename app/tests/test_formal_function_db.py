@@ -8,12 +8,13 @@ import pytest
 from formal_plan_support import freeze, plan_request
 from joserfc import jwt
 from joserfc.jwk import ECKey
+from jsonschema import Draft202012Validator
 from method_access_support import ACCESS
 from test_capabilities_db import OWNER, Remote
 from test_formal_execution_db import approve, settle, status
 from test_formal_host_calls_db import FORMAL_OPERATION, host_service
 from test_formal_method_admission_db import setup as admission_setup
-from test_service_function_sources_db import pin, revision
+from test_service_function_sources_db import input_listing_revision, pin, revision
 from test_source_licenses import license_record
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
@@ -40,6 +41,25 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.infrastructure.workbench.service_functions import register_revision
 
 
+def test_host_binds_input_listing_to_one_conversation_or_task():
+    source = input_listing_revision()
+    native = Draft202012Validator(
+        native_registration(source).descriptor()["inputSchema"]
+    )
+    formal = Draft202012Validator(descriptor(source)["inputSchema"])
+    assert formal.is_valid({"scope": "run"})
+    assert not formal.is_valid({"scope": "run", "run": "elsewhere"})
+    assert native.is_valid({"conversation": "my-chat"})
+    assert native.is_valid({"task": "my-task"})
+    for invalid in (
+        {},
+        {"run": "a"},
+        {"session": "a"},
+        {"task": "a", "conversation": "b"},
+    ):
+        assert not native.is_valid(invalid)
+
+
 def test_input_listing_rejects_a_fact_read_permission():
     wrong = revision(
         name="list_inputs",
@@ -51,6 +71,15 @@ def test_input_listing_rejects_a_fact_read_permission():
         native_registration(wrong)
     with pytest.raises(CapabilityError):
         descriptor(wrong)
+
+
+@pytest.mark.parametrize("name", ["query_facts", "read_facts", "query_metric"])
+def test_retired_revision_is_never_an_approved_binding(name):
+    original = revision(name=name, version=1)
+    with pytest.raises(CapabilityError):
+        native_registration(original)
+    with pytest.raises(CapabilityError):
+        descriptor(original)
 
 
 async def test_approved_host_function_freezes_with_exact_provider_receipt(db):
@@ -85,7 +114,8 @@ async def test_approved_host_function_freezes_with_exact_provider_receipt(db):
             == "service_function"
         ]
         source = frozen.draft.source
-        assert source is not None and source.authorization_revision == 1
+        assert source is not None and source.authorization_revision == rev.version == 2
+        assert source.authorization_id == rev.digest
         row = await repo.formal_method(
             OWNER, str(frozen.reference.method_id), frozen.reference.version
         )
@@ -198,7 +228,7 @@ async def exercise_function(
     sent = []
 
     async def provider(req):
-        assert req.url.path == f"/api/internal/v1/functions/{rev.name}/1"
+        assert req.url.path == f"/api/internal/v1/functions/{rev.name}/{rev.version}"
         body = json.loads(req.content)
         claims = jwt.decode(req.headers["authorization"].split()[1], issuer.key).claims
         assert claims["sub"] == "author" and claims["aud"] == "knowbase-function"

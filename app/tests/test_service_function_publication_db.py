@@ -6,8 +6,10 @@ import time
 from httpx import ASGITransport, AsyncClient
 from test_workbench_ledger_db import db as db  # noqa: F401
 
-from app.application.errors.exceptions import UnauthorizedError
+from app.application.errors.exceptions import ServiceUnavailableError, UnauthorizedError
 from app.bootstrap.api import create_app
+from app.bootstrap.publish_functions import publish_revision
+from app.domain.workbench.native_functions import compute_revision
 from app.infrastructure.security import relation_auth
 from app.infrastructure.storage.postgres import get_db_session
 from core.config import Settings
@@ -129,3 +131,22 @@ def test_published_contract_matches_route_models():
     ):
         path = contracts / f"service-function-{document}-v1.json"
         assert json.loads(path.read_text()) == model.model_json_schema()
+
+
+async def test_lost_receipt_reconciles_only_the_original_revision():
+    version = compute_revision()
+    requests = []
+
+    class Center:
+        async def request_json(self, method, path, *, operation_id, json_body=None):
+            requests.append((method, path, operation_id, json_body))
+            if len(requests) == 1:
+                raise ServiceUnavailableError()
+            return version.model_dump()
+
+    assert await publish_revision(Center(), version) == version.digest
+    path = f"/api/internal/v1/method-skill-center/functions/compute/{version.version}"
+    assert requests == [
+        ("PUT", path, version.digest, version.contract.model_dump()),
+        ("GET", path, version.digest, None),
+    ]

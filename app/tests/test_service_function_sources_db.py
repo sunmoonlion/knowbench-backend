@@ -16,7 +16,9 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.infrastructure.workbench.service_functions import register_revision
 
 
-def revision(provider="knowbase", version=1, *, name="query_facts", **changes):
+def revision(provider="knowbase", version=None, *, name="query_facts", **changes):
+    if version is None:
+        version = 2 if name in ("query_facts", "query_metric", "read_facts") else 1
     return FunctionRevision.build(
         provider,
         name,
@@ -32,6 +34,7 @@ def input_listing_revision():
         scenes=["step", "native"],
         input_schema={
             "type": "object",
+            "oneOf": [{"required": ["run"]}, {"required": ["session"]}],
             "properties": {
                 "run": {"type": "string"},
                 "session": {"type": "string"},
@@ -80,7 +83,7 @@ async def test_author_requires_an_incubation_registration_and_exact_current_lice
     owner = uuid4()
     first = revision()
     other = revision("knowfeed")
-    native = revision(version=2, scenes=["native"])
+    native = revision(version=3, scenes=["native"])
     granted = [
         license_record(pin(r), record_id=f"test-{i}")
         for i, r in enumerate((first, other, native))

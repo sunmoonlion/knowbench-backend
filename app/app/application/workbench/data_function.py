@@ -9,10 +9,10 @@ from app.domain.workbench.capabilities import (
     digest,
 )
 from app.domain.workbench.data_function import (
-    DATA_QUERIES,
-    QUERY_PERMISSIONS,
     descriptor,
     destination,
+    query_version,
+    verify_revision,
 )
 from app.domain.workbench.errors import (
     ComputeRefused,
@@ -31,14 +31,7 @@ class DataFunction:
     async def invoke(
         self, revision, *, subject, sandbox, call_id, arguments, method_read=None
     ):
-        if (
-            (revision.provider, revision.version) != ("knowbase", 1)
-            or revision.name not in DATA_QUERIES
-            or revision.contract.operation != revision.name
-            or revision.contract.required_permissions
-            != [QUERY_PERMISSIONS[revision.name]]
-        ):
-            raise CapabilityError("Unsupported data query binding")
+        verify_revision(revision)
         if not schema_validator(revision.contract.input_schema).is_valid(arguments):
             raise CapabilityError("Invalid registered function input")
         if (revision.name == "read_method_input") != (method_read is not None):
@@ -116,10 +109,12 @@ class DataFunction:
         try:
             async with repo.transaction():
                 revisions = await repo.scene_function_revisions(
-                    {name: ("knowbase", 1)}, scene="step"
+                    {name: ("knowbase", query_version(name))}, scene="step"
                 )
                 if not revisions:
-                    raise UserDataUnavailable(f"{name} v1 is unavailable for this step")
+                    raise UserDataUnavailable(
+                        f"{name} v{query_version(name)} is unavailable for this step"
+                    )
                 revision = revisions[0]
                 tool = ToolRegistration.discover(
                     "service_function", destination(revision.name), descriptor(revision)

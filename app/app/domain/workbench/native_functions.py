@@ -4,7 +4,12 @@ import copy
 from typing import Any
 
 from app.domain.workbench.capabilities import CapabilityError
-from app.domain.workbench.data_function import DATA_QUERIES, QUERY_PERMISSIONS
+from app.domain.workbench.data_function import (
+    DATA_QUERIES,
+    project_input_owner,
+    query_version,
+    verify_revision,
+)
 from app.domain.workbench.platform_tools import TOOLS
 from app.domain.workbench.records import PAGE_ENTRIES
 from app.domain.workbench.service_functions import FunctionRevision, ServiceFunction
@@ -247,7 +252,11 @@ LOCAL_REVISIONS = {
 }
 BINDINGS = {
     **{name: ("knowbench", _LOCAL_VERSIONS.get(name, 1)) for name in LOCAL_REVISIONS},
-    **{name: ("knowbase", 1) for name in DATA_QUERIES if name != "read_method_input"},
+    **{
+        name: ("knowbase", query_version(name))
+        for name in DATA_QUERIES
+        if name != "read_method_input"
+    },
 }
 
 
@@ -277,6 +286,8 @@ def workbench_data_descriptor(spec: dict[str, Any]) -> dict[str, Any]:
         "conversation" if r == "session" else r for r in schema.get("required") or []
     ]
     schema["required"] = ["task" if r == "run" else r for r in required]
+    if out.get("name") == "list_inputs":
+        project_input_owner(schema, native=True)
     if not schema["required"]:
         schema.pop("required")
     return out
@@ -289,6 +300,7 @@ def native_registration(revision):
         "inputSchema": revision.contract.input_schema,
     }
     if revision.provider == "knowbase":
+        verify_revision(revision)
         descriptor = workbench_data_descriptor(descriptor)
         descriptor["inputSchema"]["additionalProperties"] = False
 
@@ -305,10 +317,6 @@ def native_registration(revision):
         raise CapabilityError("Local function differs from its registered contract")
     if revision.provider == "knowbench" and "annotations" in TOOLS[revision.name]:
         descriptor["annotations"] = TOOLS[revision.name]["annotations"]
-    if revision.name in DATA_QUERIES and revision.contract.required_permissions != [
-        QUERY_PERMISSIONS[revision.name]
-    ]:
-        raise CapabilityError("Unsupported data query permissions")
     return ToolRegistration.discover(
         "service_function",
         f"{revision.provider}/{revision.name}/{revision.version}/{revision.digest}",

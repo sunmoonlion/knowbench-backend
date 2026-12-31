@@ -440,13 +440,9 @@ class KnowbaseDataV2(KnowbaseClient):
             CapabilityError,
             CapabilityOutcomeUnknown,
         )
-        from app.domain.workbench.data_function import DATA_QUERIES
+        from app.domain.workbench.data_function import query_path
 
-        if name not in DATA_QUERIES:
-            raise CapabilityError("Unsupported KnowBase function")
-        url = (
-            self._base().removesuffix(BASE_V2) + f"/api/internal/v1/functions/{name}/1"
-        )
+        url = self._base().removesuffix(BASE_V2) + query_path(name)
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout, transport=self._transport, follow_redirects=False
