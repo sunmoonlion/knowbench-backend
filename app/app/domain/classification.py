@@ -10,6 +10,15 @@ from unicodedata import normalize
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.document_dimensions import (
+    DIGEST,
+    INITIAL_POLICIES,
+    REVISION,
+    SOURCE,
+    Dimension,
+    Policies,
+)
+
 INDUSTRY_PATTERN = r"^ind_[a-z0-9]{4,12}$"
 IndustryCode = Annotated[str, Field(pattern=INDUSTRY_PATTERN)]
 SpecialtyCode = Annotated[str, Field(pattern=r"^spc_[a-z0-9]{4,12}$")]
@@ -88,10 +97,21 @@ def _unique(items: tuple[str, ...]) -> None:
 
 
 class Definition(Record):
-    program: int = Field(ge=1, le=1, strict=True)
+    program: int = Field(ge=1, le=2, strict=True)
     term: Term
     industries: tuple[Industry, ...] = Field(min_length=1)
     specialties: tuple[Specialty, ...]
+    dimensions: Policies | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @cached_property
+    def policies(self) -> Policies:
+        return self.dimensions or INITIAL_POLICIES
+
+    @cached_property
+    def fields(self) -> Mapping[str, Dimension]:
+        return MappingProxyType(
+            {r.code: r.bind().selectable() for r in self.policies.rules if r.active}
+        )
 
     @cached_property
     def nodes(self) -> Mapping[str, Industry | Specialty]:
@@ -101,6 +121,11 @@ class Definition(Record):
 
     @model_validator(mode="after")
     def tree(self) -> Self:
+        if (self.program == 2) != (self.dimensions is not None):
+            raise ValueError("inconsistent dimension program")
+        p = self.policies
+        if (p.source, p.revision, p.digest) != (SOURCE, REVISION, DIGEST):
+            raise ValueError("unknown semantic revision for document fields")
         if len(self.nodes) != len(self.industries) + len(self.specialties):
             raise ValueError("duplicate classification code")
         siblings: set[tuple[str | None, str | None, str]] = set()

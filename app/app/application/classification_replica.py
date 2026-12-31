@@ -54,7 +54,7 @@ class Replica:
         else:
             if checksum(snap.definition) != snap.digest:
                 return "invalid_definition"
-            if snap.definition.get("program") != 1:
+            if snap.definition.get("program") not in (1, 2):
                 return "unsupported_program"
             try:
                 prepared = snap.catalog()
