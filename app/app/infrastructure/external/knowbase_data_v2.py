@@ -15,10 +15,13 @@ from uuid import UUID
 import httpx
 from pydantic import TypeAdapter
 
+from app.application.classification_replica import Pending, check_research
 from app.application.errors.exceptions import ServiceUnavailableError
 from app.application.ports.expert_materials import FilingRefused
 from app.application.workbench.reading_drafts import ReadingReference
+from app.domain.classification import IndustryPin
 from app.domain.workbench.ordinary_expert import MaterialPin
+from app.infrastructure.external.classification_sync import classification_client
 from app.infrastructure.external.knowbase_client import (
     KnowbaseClient,
     KnowbaseRefused,
@@ -36,6 +39,16 @@ class PreparationMaterial(MaterialPin):
 
 
 _preparation_materials = TypeAdapter(list[PreparationMaterial])
+
+
+async def check_needs(needs: list[dict]) -> None:
+    pins = (IndustryPin.model_validate(n) for n in needs)
+    try:
+        await check_research(classification_client(), pins)
+    except Pending as exc:
+        raise KnowbaseRefused(503, "classification_pending") from exc
+    except ValueError as exc:
+        raise KnowbaseRefused(409, "classification_changed") from exc
 
 
 class KnowbaseDataV2(KnowbaseClient):
@@ -134,6 +147,7 @@ class KnowbaseDataV2(KnowbaseClient):
         self, user_token: str, resolution_id: str, needs: list[dict[str, Any]]
     ) -> dict[str, Any]:
         """用户确认前改了清单（换主体、改期间、去掉、加一样）：整份换掉，出新修订。"""
+        await check_needs(needs)
         _, body, _ = await self._send(
             "PUT",
             f"/resolutions/{_segment(resolution_id)}/needs",
@@ -241,6 +255,7 @@ class KnowbaseDataV2(KnowbaseClient):
         self, subject: str, resolution_id: str, needs: list[dict[str, Any]]
     ) -> dict[str, Any]:
         """运行中的专家要新数据（request_data）：只出清单新修订，确认仍要本人。"""
+        await check_needs(needs)
         _, body, _ = await self._send(
             "POST",
             f"/service/resolutions/{_segment(resolution_id)}/revisions",

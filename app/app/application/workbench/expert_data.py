@@ -31,7 +31,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypeGuard
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from app.application.ports.workbench import WorkbenchStore, WorkbenchStores
 from app.domain.workbench.capabilities import digest
@@ -40,7 +40,6 @@ from app.domain.workbench.data_request import (
     AnyDataRequest,
     DataRequest,
     FactRequest,
-    parse_need,
 )
 from app.domain.workbench.errors import (
     DataChoiceInvalid,
@@ -652,8 +651,11 @@ def holds_task(row: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
     )
 
 
+_request = TypeAdapter(AnyDataRequest)
+
+
 def request_needs(request: dict[str, Any]) -> list[AnyDataRequest]:
-    return [parse_need(n) for n in request.get("needs") or []]
+    return [_request.validate_python(n) for n in request.get("needs") or []]
 
 
 def material_view(row, resolution, prematch):
@@ -940,7 +942,7 @@ def _revised(given: list[dict[str, Any]], request_id: str) -> list[AnyDataReques
             "name", "要哪些数" if facts else str(body.get("doc_type") or "")[:80]
         )
         try:
-            out.append(parse_need(body))
+            out.append(_request.validate_python(body))
         except ValidationError as exc:
             where = sorted({".".join(str(p) for p in e["loc"]) for e in exc.errors()})
             raise DataChoiceInvalid(

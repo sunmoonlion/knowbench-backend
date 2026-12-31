@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.domain.classification import IndustryPin
 from app.domain.workbench.data_request import AnyDataRequest
 
 CONTRACT = "knowfeed-supply-prematch/v1"
@@ -32,20 +33,9 @@ Reading = Literal["original", "text", "pages", "table"]
 # 作者看不到），「只许本人用」的也行，渠道不限（0045 第四节「可接受的来源限制与用途条件」）
 CONDITIONS: dict[str, Any] = {"min_license": "self", "channels": []}
 
+
 # 描述键里提供方收的几项（knowbase 的描述键多出来的不带，提供方 extra=forbid）
-_KEY_FIELDS = (
-    "subject",
-    "doc_type",
-    "period_start",
-    "period_end",
-    "edition",
-    "topics",
-    "industry",
-    "source_query",
-)
-
-
-class PrematchKey(BaseModel):
+class PrematchKey(IndustryPin):
     """问的一条描述（SDD 0049），同需求单的描述键。"""
 
     model_config = ConfigDict(extra="forbid")
@@ -56,7 +46,6 @@ class PrematchKey(BaseModel):
     period_end: date | None = None
     edition: Literal["full", "summary", "english"] = "full"
     topics: list[str] = Field(default_factory=list, max_length=12)
-    industry: str | None = Field(default=None, max_length=16)
     source_query: dict[str, object] | None = None
 
 
@@ -139,7 +128,9 @@ def request_items(
         ):
             continue
         need = by_key.get(str(entry.get("need_key")))
-        given = {f: key[f] for f in _KEY_FIELDS if key.get(f) not in (None, [])}
+        given = {
+            f: key[f] for f in PrematchKey.model_fields if key.get(f) not in (None, [])
+        }
         try:
             item = PrematchItem(
                 ref=str(entry["ref"]),

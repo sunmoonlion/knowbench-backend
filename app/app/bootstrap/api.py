@@ -17,10 +17,12 @@ from app.application.audit_context import (
     reset_context,
     set_context,
 )
+from app.application.classification_replica import watch
 from app.application.sensitive_paths import (
     is_agent_onboarding_path,
     redact_sensitive_path,
 )
+from app.infrastructure.external.classification_sync import classification_client
 from app.infrastructure.logging.logging import setup_logging
 from app.infrastructure.messaging.celery_producer import get_celery_producer
 from app.infrastructure.storage.capacity import Process
@@ -64,7 +66,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             runtime_settings.celery_queue,
         )
         try:
-            yield
+            async with watch(classification_client()):
+                yield
         finally:
             logger.info(
                 "service_stopping service=%s role=api", runtime_settings.service_name

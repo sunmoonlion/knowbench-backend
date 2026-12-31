@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import get_args
 
 import httpx
 import pytest
@@ -99,7 +100,7 @@ def test_our_models_carry_exactly_what_the_schemas_list() -> None:
     _same_fields(PrematchAnswer, response["$defs"]["PrematchAnswerV1"])
     _same_fields(Candidate, response["$defs"]["CandidateV1"])
     status = response["$defs"]["PrematchAnswerV1"]["properties"]["status"]["enum"]
-    assert status == list(PrematchAnswer.model_fields["status"].annotation.__args__)
+    assert status == list(get_args(PrematchAnswer.model_fields["status"].annotation))
     assert request["properties"]["items"]["maxItems"] == 50
     assert request["$defs"]["ConditionsV1"]["properties"]["min_license"]["anyOf"][0][
         "enum"
@@ -273,3 +274,19 @@ def test_fact_request_keeps_its_original_codes_and_basis():
     )
     assert len(items) == 1 and items[0]["key"] == key
     assert PrematchRequest.model_validate({"items": items}).items[0].ref == "c1"
+
+
+def test_keep_the_research_industry_and_its_release_as_a_pair():
+    key = {
+        "subject": "demo",
+        "doc_type": "annual_report",
+        "industry": "ind_0021",
+        "classification_revision": 5,
+    }
+
+    def project(value):
+        return request_items([{"status": "to_confirm", "key": value, "ref": "r1"}], [])
+
+    assert project(key)[0]["key"]["classification_revision"] == 5
+    assert project({**key, "industry": "银行"}) == []
+    assert project({**key, "classification_revision": None}) == []
