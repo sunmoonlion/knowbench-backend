@@ -5,12 +5,12 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
-from app.domain.classification import Query
 from app.domain.workbench.capabilities import DiscoverySettings, DiscoveryUpdate
 from app.domain.workbench.resource_catalog import (
     LicensedEntry,
     Resource,
     ResourceEdit,
+    ResourcePlan,
     ResourceRows,
     ResourceSearch,
     ResourceTarget,
@@ -37,7 +37,7 @@ class ResourceCenterStore(Protocol):
         operations: OperationCatalog,
         releases: dict[str, int],
         extra: list[tuple[Resource, list[LicensedEntry]]],
-        plan: Query | None,
+        plan: ResourcePlan | None,
         target: ResourceTarget | None,
         *,
         detail: bool,

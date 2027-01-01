@@ -483,7 +483,9 @@ async def test_skill_preview_classifies_only_on_install_and_keeps_the_original_r
 ):
     await seed(db)
     app = application(db, None)
-    replica = SimpleNamespace(refresh=AsyncMock(return_value=released()))
+    replica = SimpleNamespace(
+        refresh=AsyncMock(return_value=released()), current=released()
+    )
     app.dependency_overrides[classification_client] = lambda: replica
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"

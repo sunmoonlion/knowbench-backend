@@ -57,6 +57,7 @@ class ProgramDefaultReceipt(Requirement):
 
 
 class ProgramSummary(Requirement):
+    suggested: bool = Field(default=False, exclude_if=lambda value: not value)
     entries: tuple[str, ...] = Field(
         default=(), max_length=16, exclude_if=lambda rows: not rows
     )

@@ -411,11 +411,15 @@ private deployment configuration after approving the amount and period.
 |---|---|
 | 来源与具体能力两种视图 POST `resources/search` | `view` 为 `sources` 或 `units`，按 `classification` 中的同版分组筛选。按权核到单项后再汇总。分别返回来源数、总能力数和其中的完整 Skill 数。续页须带原列表修订 |
 | 筛选、编辑 GET `resources/specialties` | 同一份 `SpecialtyVocabulary` 只投影发布修订、行业、专业及路径关系。选择和校验源由 KnowBase 维护 |
-| 连接、已安装 Skill 及程序版本详情 GET `installations/{kind}`、`sources/{source_id}` | `units` 以该版获准的操作名、`skill` 或程序入口键索引。无可见项时为空对象。单项带版本、定义摘要、用途和可空的个人归属 `classification` 与公共归属 `public_classification`。公共归属不含操作号、经办人或账号。平台版仅显示获准的入口 |
+| 连接、已安装 Skill 及程序版本详情 GET `installations/{kind}`、`sources/{source_id}` | `units` 以该版获准的操作名、`skill` 或程序入口键索引。无可见项时为空对象。单项带版本、定义摘要、用途和可空的个人归属 `classification`、公共归属 `public_classification` 及建议 `suggestion`。公共归属不含操作号、经办人或账号。平台版仅显示获准的入口 |
 | Skill 预览、确认和查回 POST `skill-imports/{preview_id}/confirm`，GET `skill-imports/results/{operation_id}` | 可选 `classification` 只收词表修订、服务行业和专业。本人核对后随安装提交，绑定整份 Skill 及其版本。预览和取消无归属写入。留空不改旧版。归属已有记录时从已装版本详情另办。返回 `SkillImportResult`，含原操作号及该次选择的归属回执或空值，按本人、操作号、完整确认摘要及资产核对，不以当前归属替代原单。结果未明只查原号 |
 | 本人调整 POST `resources/specialties`，中断查回 GET `resources/specialties/{operation}` | 以原操作号、资源、单项、版本、定义摘要、预期归属修订和词表修订核对。查回重新核可见性。原归属保留决定时的路径，筛选和调整均不授予执行权 |
 
 同一版同一项优先采用个人归属，显式清空后保留未分类。没有个人记录时才采用公共归属。搜索、会话和工坊先按本人的可见范围取项，再按同一规则筛选。MCP 核服务修订、操作和定义摘要，程序核发布摘要、版本和入口，完整 Skill 核平台发行版本和内容摘要。私人同名资源和其它版本不继承。
+
+两种人工归属都没有记录时，按本版可见名称、用途和输入输出标题核对已发布的完整路径。MCP 可使用默认 Agent 针对同一可见定义已整理的名称和用途。多入口共用说明、路径有歧义或互相冲突时不推断。建议只含依据字段 `source`、词表修订、归属和路径。读列表不发起模型处理。未保存的草稿在本地预览，明确选用后才随原确认提交。
+
+按专业筛选时，来源和会话的程序版本只有全靠建议命中才标 `suggested`。工坊③按可选资源下标读取 `specialty_matches`，每项分别返回人工路径 `paths` 和建议路径 `suggestions`。未筛选时整个字段为 `null`。建议不改变许可、确认或派发。回归见 `test_resource_advice_db.py`。
 
 管理端「工具与技能库」在 `/api/admin/v1/resource-specialties` 办理公共纠正。服务接入审核岗只处理已公开的 MCP 操作，业务管理员只处理平台程序与完整 Skill。GET 读取获准的版本和纠正记录，GET `/choices` 核对发布词表。预览后 POST 提交精确对象、预期修订、分类修订、行业、专业和本次操作号。按原号 GET `/receipts/{operation}` 只返回本岗位本人所办回执。回包中断后仅查原号。变更仅影响归属，不改变版本、个人记录、准入或许可。回归见 `test_public_specialties_db.py`。
 

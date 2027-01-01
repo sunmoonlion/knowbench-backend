@@ -7,7 +7,14 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from app.domain.classification import Filter, IndustryCode, SpecialtyCode
+from app.domain.classification import (
+    Catalog,
+    Filter,
+    IndustryCode,
+    Query,
+    SpecialtyCode,
+)
+from app.domain.specialty_display import affiliation_paths
 from app.domain.workbench.capabilities import Strict
 
 Kind = Literal["mcp", "skill", "program"]
@@ -37,11 +44,45 @@ class ResourceEdit(ResourceAffiliation):
     expected_revision: int = Field(ge=0, strict=True)
 
 
-class Classification(Strict):
-    revision: int
+class Paths(Strict):
     classification_revision: int
     affiliations: dict[IndustryCode, tuple[SpecialtyCode, ...]]
     paths: tuple[str, ...]
+
+
+class Classification(Paths):
+    revision: int
+
+
+class Suggestion(Paths):
+    source: Literal["name", "purpose", "input", "output", "agent_name", "agent_purpose"]
+
+
+@dataclass(frozen=True)
+class ResourcePlan:
+    catalog: Catalog
+    condition: Query | None
+
+    def paths(self) -> dict[str, Paths | None]:
+        """Require an entire published path. Never infer from a keyword or pick a homonym."""
+        result: dict[str, Paths | None] = {}
+        for node in self.catalog.definition.specialties:
+            groups = {node.industry: [node.code]}
+            (path,) = affiliation_paths(self.catalog, groups)
+            # An ambiguous or inactive path must also block competing hints.
+            if (
+                path in result
+                or not node.active
+                or not self.catalog.definition.nodes[node.industry].active
+            ):
+                result[path] = None
+            else:
+                result[path] = Paths(
+                    classification_revision=self.catalog.revision,
+                    affiliations={node.industry: (node.code,)},
+                    paths=(path,),
+                )
+        return result
 
 
 class Assignment(Classification):
@@ -57,6 +98,7 @@ class Unit(UnitKey):
     purpose: str
     classification: Assignment | None
     public_classification: Classification | None
+    suggestion: Suggestion | None
 
 
 class ResourceCriteria(Strict):
@@ -132,6 +174,7 @@ class Resource(Strict):
         "missing_contract",
         "no_operations",
     ]
+    suggested: bool = Field(default=False, exclude_if=lambda shown: not shown)
     unit: Unit | None = Field(default=None, exclude_if=lambda v: v is None)
     attention: bool = False
     has_update: bool = False
@@ -146,6 +189,7 @@ class LicensedEntry:
     basis: str
     license: str
     release: str
+    evidence: dict[str, str]
 
 
 @dataclass(frozen=True)

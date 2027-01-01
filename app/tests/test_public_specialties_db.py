@@ -44,6 +44,7 @@ def admin(db, monkeypatch, job, staff=None):
     operator = staff or role(job)
     client = create_autospec(Replica, instance=True)
     client.refresh.return_value = released()
+    client.current = released()
     live = AsyncMock(return_value=operator)
     monkeypatch.setattr(review_sessions, "check_current", live)
 

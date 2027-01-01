@@ -8,6 +8,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.workbench.errors import IdempotencyConflict, StaleStateVersion
 from app.domain.workbench.operation_labels import Label, Wording
 
+# Both callers provide an already scoped reference x. A private variant must not
+# borrow the public caption of an operation with a different descriptor.
+VISIBLE_LABEL = """
+ LEFT JOIN workbench_mcp_definitions released ON released.discovery_id=x.public_id
+    AND released.native_name=x.native_name AND released.descriptor_digest=x.descriptor_digest
+    AND released.environment=x.environment AND released.service_id=x.service_id
+ CROSS JOIN LATERAL (SELECT CASE WHEN released.discovery_id IS NULL THEN x.account END) scope(connection_id)
+ LEFT JOIN LATERAL (
+    SELECT title,purpose,category,revision,source FROM workbench_mcp_labels
+    WHERE service_id=x.service_id AND environment=x.environment AND native_name=x.native_name
+      AND descriptor_digest=x.descriptor_digest AND connection_id IS NOT DISTINCT FROM scope.connection_id
+    ORDER BY revision DESC LIMIT 1
+ ) wording ON true
+"""
+
 
 def present(row, personal):
     return Label(
@@ -98,27 +113,16 @@ class OperationLabels:
         if not references:
             return {}
         result = await self.session.execute(
-            text("""
-            WITH allowed AS (
-                SELECT x.*, CASE WHEN p.discovery_id IS NULL THEN x.account END AS connection_id
-                FROM jsonb_to_recordset(CAST(:refs AS jsonb)) AS x(
-                    ref text, service_id uuid, environment text, native_name text, descriptor_digest text,
-                    public_id uuid, account uuid, asset_revision bigint)
-                LEFT JOIN workbench_mcp_definitions p ON p.discovery_id=x.public_id
-                    AND p.native_name=x.native_name AND p.descriptor_digest=x.descriptor_digest
-                    AND p.environment=x.environment AND p.service_id=x.service_id
-                WHERE (x.account IS NULL AND p.discovery_id IS NOT NULL) OR
-                    EXISTS (SELECT 1 FROM workbench_capability_assets a
-                            WHERE a.id=x.account AND a.owner_actor_id=:owner AND a.status='active'
-                              AND a.kind='connection'
-                              AND a.detail->>'service_id'=x.service_id::text)
-            )
-            SELECT a.ref,a.connection_id,l.* FROM allowed a LEFT JOIN LATERAL (
-                SELECT title,purpose,category,revision,source FROM workbench_mcp_labels
-                WHERE service_id=a.service_id AND environment=a.environment AND native_name=a.native_name
-                AND descriptor_digest=a.descriptor_digest AND connection_id IS NOT DISTINCT FROM a.connection_id
-                ORDER BY revision DESC LIMIT 1
-            ) l ON true
+            text(f"""
+            SELECT x.ref,scope.connection_id,wording.*
+            FROM jsonb_to_recordset(CAST(:refs AS jsonb)) AS x(
+                ref text, service_id uuid, environment text, native_name text, descriptor_digest text,
+                public_id uuid, account uuid, asset_revision bigint)
+            {VISIBLE_LABEL}
+            WHERE (x.account IS NULL AND released.discovery_id IS NOT NULL) OR
+                  EXISTS (SELECT 1 FROM workbench_capability_assets a
+                          WHERE a.id=x.account AND a.owner_actor_id=:owner AND a.status='active'
+                            AND a.kind='connection' AND a.detail->>'service_id'=x.service_id::text)
         """),
             dict(owner=owner, refs=json.dumps(references, default=str)),
         )

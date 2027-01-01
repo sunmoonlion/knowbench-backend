@@ -22,6 +22,7 @@ def summary(
     *,
     expected: ConversationVersion | None = None,
     matched: set[str] | None = None,
+    suggested: bool = False,
 ) -> ProgramSummary:
     contract = row.program_contract
     if contract is None:
@@ -54,6 +55,7 @@ def summary(
         status = row.state
     return ProgramSummary(
         pin=expected or current,
+        suggested=suggested,
         name=row.name,
         purpose=contract.purpose,
         entry=entries[key].kind

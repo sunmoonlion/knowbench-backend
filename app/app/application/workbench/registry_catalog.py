@@ -8,7 +8,6 @@ from uuid import UUID
 
 from app.application.workbench import platform_programs
 from app.application.workbench.resource_catalog import UnitRef, workshop_matches
-from app.domain.classification import Query
 from app.domain.workbench.capabilities import (
     CapabilityError,
     require_open_protocol,
@@ -32,6 +31,7 @@ from app.domain.workbench.method_capabilities import (
 )
 from app.domain.workbench.method_search import positive_fields, search_terms
 from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
+from app.domain.workbench.resource_catalog import ResourcePlan
 from app.domain.workbench.script_pricing import ScriptOperation
 
 type Installation = tuple[FormalMethodSource, str, str | None]
@@ -257,7 +257,7 @@ class SceneRegistry:
                     )
         raise NotFound("Operation unavailable")
 
-    async def sources(self, subject: str, plan: Query | None) -> dict[str, Any]:
+    async def sources(self, subject: str, plan: ResourcePlan | None) -> dict[str, Any]:
         async with self.repo.transaction():
             owner = await self.methods._owner(subject)
             assets = await self.repo.capability_assets(owner)

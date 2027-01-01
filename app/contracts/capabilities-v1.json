@@ -1423,10 +1423,6 @@
     "Assignment": {
       "additionalProperties": false,
       "properties": {
-        "revision": {
-          "title": "Revision",
-          "type": "integer"
-        },
         "classification_revision": {
           "title": "Classification Revision",
           "type": "integer"
@@ -1451,6 +1447,10 @@
           "title": "Paths",
           "type": "array"
         },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
         "operation": {
           "format": "uuid",
           "title": "Operation",
@@ -1458,10 +1458,10 @@
         }
       },
       "required": [
-        "revision",
         "classification_revision",
         "affiliations",
         "paths",
+        "revision",
         "operation"
       ],
       "title": "Assignment",
@@ -3160,10 +3160,6 @@
     "Classification": {
       "additionalProperties": false,
       "properties": {
-        "revision": {
-          "title": "Revision",
-          "type": "integer"
-        },
         "classification_revision": {
           "title": "Classification Revision",
           "type": "integer"
@@ -3187,13 +3183,17 @@
           },
           "title": "Paths",
           "type": "array"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
         }
       },
       "required": [
-        "revision",
         "classification_revision",
         "affiliations",
-        "paths"
+        "paths",
+        "revision"
       ],
       "title": "Classification",
       "type": "object"
@@ -11782,6 +11782,11 @@
     "ProgramSummary": {
       "additionalProperties": false,
       "properties": {
+        "suggested": {
+          "default": false,
+          "title": "Suggested",
+          "type": "boolean"
+        },
         "entries": {
           "default": [],
           "items": {
@@ -13163,6 +13168,11 @@
           "title": "Status",
           "type": "string"
         },
+        "suggested": {
+          "default": false,
+          "title": "Suggested",
+          "type": "boolean"
+        },
         "unit": {
           "anyOf": [
             {
@@ -14309,6 +14319,11 @@
     "ReviewedPick": {
       "additionalProperties": false,
       "properties": {
+        "suggested": {
+          "default": false,
+          "title": "Suggested",
+          "type": "boolean"
+        },
         "entries": {
           "default": [],
           "items": {
@@ -16429,6 +16444,55 @@
       "title": "SpecialtyVocabulary",
       "type": "object"
     },
+    "Suggestion": {
+      "additionalProperties": false,
+      "properties": {
+        "classification_revision": {
+          "title": "Classification Revision",
+          "type": "integer"
+        },
+        "affiliations": {
+          "patternProperties": {
+            "^ind_[a-z0-9]{4,12}$": {
+              "items": {
+                "pattern": "^spc_[a-z0-9]{4,12}$",
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "title": "Affiliations",
+          "type": "object"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "source": {
+          "enum": [
+            "name",
+            "purpose",
+            "input",
+            "output",
+            "agent_name",
+            "agent_purpose"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "classification_revision",
+        "affiliations",
+        "paths",
+        "source"
+      ],
+      "title": "Suggestion",
+      "type": "object"
+    },
     "SuggestionChoice": {
       "additionalProperties": false,
       "properties": {
@@ -17501,6 +17565,16 @@
               "type": "null"
             }
           ]
+        },
+        "suggestion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Suggestion"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -17509,7 +17583,8 @@
         "definition",
         "purpose",
         "classification",
-        "public_classification"
+        "public_classification",
+        "suggestion"
       ],
       "title": "Unit",
       "type": "object"

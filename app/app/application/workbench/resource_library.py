@@ -6,6 +6,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
+from app.application.classification_replica import Replica
 from app.application.ports.oauth import PageRecorder
 from app.application.workbench.operation_labels import account_labels
 from app.application.workbench.public_operations import listing_summary
@@ -69,6 +70,7 @@ class ResourceLibrary:
         asset_id: UUID | None,
         revision: int | None,
         *,
+        client: Replica | None = None,
         q: str = "",
         after: UUID | None = None,
         service_id: UUID | None = None,
@@ -206,7 +208,11 @@ class ResourceLibrary:
         units = {}
         if asset_id and selected:
             versions = await source_units(
-                self.services, owner, "skill" if kind == "skill" else "mcp", asset_id
+                self.services,
+                owner,
+                "skill" if kind == "skill" else "mcp",
+                asset_id,
+                client=client,
             )
             units = versions.get(selected["revision"], {})
         evidence = operation_evidence(self.services.operations, asset, selected)

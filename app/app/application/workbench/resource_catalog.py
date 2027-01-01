@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypedDict
 from uuid import UUID
 
 from app.application.classification_replica import Pending, Replica
 from app.application.errors.exceptions import AppException, ServiceUnavailableError
 from app.application.workbench.platform_programs import Edition, published
-from app.domain.classification import Catalog, Filter, Query, Selection
+from app.domain.classification import Catalog, Filter, Selection
 from app.domain.specialty_display import affiliation_paths
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
@@ -25,6 +25,7 @@ from app.domain.workbench.resource_catalog import (
     Resource,
     ResourceAffiliation,
     ResourceEdit,
+    ResourcePlan,
     ResourceRows,
     ResourceSearch,
     ResourceTarget,
@@ -81,7 +82,7 @@ async def _rows(
     query: ResourceSearch,
     editions: Iterable[Edition],
     *,
-    plan: Query | None = None,
+    plan: ResourcePlan | None = None,
     target: ResourceTarget | None = None,
     detail: bool = False,
     releases: dict[str, int] | None = None,
@@ -109,6 +110,20 @@ async def _rows(
                         r.source.digest,
                         r.license.basis,
                         r.source.release_digest()[7:],
+                        {}
+                        if contract.alternatives
+                        else {
+                            "name": r.source.name,
+                            "purpose": contract.purpose,
+                            **{
+                                k: value
+                                for k, schema in (
+                                    ("input", contract.input_schema),
+                                    ("output", contract.output_schema),
+                                )
+                                if isinstance(value := schema.get("title"), str)
+                            },
+                        },
                     )
                 )
         items.append(
@@ -141,16 +156,23 @@ async def _rows(
     )
 
 
+def browse(client: Replica | None) -> ResourcePlan | None:
+    # Reading a detail must never refresh permissions or initiate an Agent turn.
+    return ResourcePlan(client.current, None) if client and client.current else None
+
+
 async def source_units(
     svc: Capabilities,
     owner: str,
     kind: Kind,
     source_id: UUID,
     editions: Iterable[Edition] = (),
+    *,
+    client: Replica | None = None,
 ) -> dict[int, dict[str, Unit]]:
     """Resolve the very same authorized units as the directory, keyed by exact edition."""
     query = ResourceSearch(kind=kind, asset_id=source_id, view="units")
-    rows = await _rows(svc, owner, query, editions, detail=True)
+    rows = await _rows(svc, owner, query, editions, plan=browse(client), detail=True)
     result: dict[int, dict[str, Unit]] = {}
     for item in rows.items:
         if unit := item.unit:
@@ -159,12 +181,17 @@ async def source_units(
 
 
 async def program_versions(
-    svc: Capabilities, owner: str, subject: str | None, source_id: UUID, revision: int
+    svc: Capabilities,
+    owner: str,
+    subject: str | None,
+    source_id: UUID,
+    revision: int,
+    client: Replica | None = None,
 ) -> list[ProgramListing]:
     editions = await published(svc.formal_sources, subject, source_id=source_id)
     if editions:
         entries = await source_units(
-            svc, owner, "program", source_id, editions.values()
+            svc, owner, "program", source_id, editions.values(), client=client
         )
         items = [
             row.listing(entries.get(row.source.version, {}))
@@ -174,7 +201,7 @@ async def program_versions(
             raise StaleStateVersion("Reload available program versions")
         return items
     sources = await svc.repo.program_versions(owner, source_id, revision)
-    entries = await source_units(svc, owner, "program", source_id)
+    entries = await source_units(svc, owner, "program", source_id, client=client)
     return [
         ProgramListing.model_validate({**row, "units": entries.get(row["version"], {})})
         for row in sources
@@ -183,14 +210,14 @@ async def program_versions(
 
 async def resource_plan(
     criterion: Filter | None, client: Replica | None
-) -> Query | None:
+) -> ResourcePlan | None:
     if not criterion:
         return None
     catalog = await current_catalog(client)
     if catalog.revision != criterion.revision:
         raise StaleStateVersion("Check the current classification")
     try:
-        return catalog.plan(criterion.choices)
+        return ResourcePlan(catalog, catalog.plan(criterion.choices))
     except ValueError as exc:
         raise WorkbenchError("Check service industry and specialty") from exc
 
@@ -203,7 +230,7 @@ async def search(
     *,
     target: ResourceTarget | None = None,
 ) -> PersonalResourcePage:
-    plan = await resource_plan(query.classification, client)
+    plan = await resource_plan(query.classification, client) or browse(client)
     editions = {}
     if query.kind in (None, "program"):
         editions = await published(
@@ -257,16 +284,21 @@ def _page(
 UnitRef = tuple[Kind, str, int, str]
 
 
+class Match(TypedDict):
+    paths: list[str]
+    suggestions: list[str]
+
+
 async def workshop_matches(
     svc: FormalMethods,
     owner: str,
-    plan: Query | None,
+    plan: ResourcePlan | None,
     editions: Iterable[Edition],
     refs: dict[UnitRef, int],
-) -> dict[str, list[str]] | None:
+) -> dict[str, Match] | None:
     if plan is None:
         return None
-    matches: dict[str, list[str]] = {}
+    matches: dict[str, Match] = {}
     if not refs:
         return matches
     # Use the directory's normal bounded pages and stop if its evidence changes between reads.
@@ -283,9 +315,20 @@ async def workshop_matches(
         for row in page.items:
             if unit := row.unit:
                 i = refs[row.kind, str(row.id), unit.revision, unit.entry]
-                paths = matches.setdefault(str(i), [])
+                match = matches.setdefault(str(i), Match(paths=[], suggestions=[]))
+                confirmed, suggestions = match["paths"], match["suggestions"]
                 if selected := unit.classification or unit.public_classification:
-                    paths.extend(p for p in selected.paths if p not in paths)
+                    for path in selected.paths:
+                        if path not in confirmed:
+                            confirmed.append(path)
+                        if path in suggestions:
+                            suggestions.remove(path)
+                elif unit.suggestion:
+                    suggestions.extend(
+                        p
+                        for p in unit.suggestion.paths
+                        if p not in confirmed and p not in suggestions
+                    )
         if query.page * query.limit >= page.total:
             return matches
         query = query.model_copy(
@@ -293,7 +336,9 @@ async def workshop_matches(
         )
 
 
-async def _authorized(svc: Capabilities, owner: str, target: ResourceTarget) -> Unit:
+async def _authorized(
+    svc: Capabilities, owner: str, target: ResourceTarget, client: Replica | None = None
+) -> Unit:
     if target.kind == "program":
         await svc.repo.lock_direct_source(owner, target.asset_id)
     else:
@@ -302,6 +347,7 @@ async def _authorized(svc: Capabilities, owner: str, target: ResourceTarget) -> 
         svc,
         owner,
         ResourceSearch(view="units", asset_id=target.asset_id, kind=target.kind),
+        client,
         target=target,
     )
     if len(page.items) != 1 or not (unit := page.items[0].unit):
@@ -319,7 +365,7 @@ async def classify(
         original = await svc.repo.resource_specialty_receipt(
             owner, body.operation, proof
         )
-        unit = await _authorized(svc, owner, body.target)
+        unit = await _authorized(svc, owner, body.target, client)
         if original:
             return original
         return await _save_choice(
@@ -367,7 +413,11 @@ async def _save_choice(
     ) != body.expected_revision:
         raise StaleStateVersion("Check the latest classification")
     groups = checked_groups(
-        catalog, body, unit.classification or unit.public_classification
+        catalog,
+        body,
+        unit.classification or unit.public_classification,
+        suggested=unit.suggestion is not None
+        and unit.suggestion.classification_revision == catalog.revision,
     )
     return await svc.repo.save_resource_specialty(
         owner, body, proof, groups, affiliation_paths(catalog, groups)
@@ -375,7 +425,11 @@ async def _save_choice(
 
 
 def checked_groups(
-    catalog: Catalog, body: ResourceAffiliation, prior: Classification | None
+    catalog: Catalog,
+    body: ResourceAffiliation,
+    prior: Classification | None,
+    *,
+    suggested: bool = False,
 ) -> dict[str, list[str]]:
     if catalog.revision != body.classification_revision:
         raise StaleStateVersion("Check the current classification")
@@ -389,7 +443,7 @@ def checked_groups(
         )
     except ValueError as exc:
         raise WorkbenchError("Check service industry and specialty") from exc
-    if (not prior and not groups) or (
+    if (not prior and not groups and not suggested) or (
         prior
         and prior.classification_revision == catalog.revision
         and {k: set(v) for k, v in prior.affiliations.items()}

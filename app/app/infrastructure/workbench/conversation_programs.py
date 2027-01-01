@@ -7,7 +7,6 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.classification import Query
 from app.domain.workbench.conversation_programs import (
     ConversationVersion,
     ProgramDefaultReceipt,
@@ -16,7 +15,7 @@ from app.domain.workbench.conversation_programs import (
     SaveProgramDefaults,
 )
 from app.domain.workbench.program_catalog import CatalogEntry, index, summary
-from app.domain.workbench.resource_catalog import ResourceQuery
+from app.domain.workbench.resource_catalog import ResourcePlan, ResourceQuery
 from app.infrastructure.workbench.catalog_search import (
     MATCHES,
     PROGRAM_ENTRIES,
@@ -105,7 +104,7 @@ class ConversationPrograms:
     session: AsyncSession
 
     async def search_programs(
-        self, owner: str, query: ResourceQuery, plan: Query | None
+        self, owner: str, query: ResourceQuery, plan: ResourcePlan | None
     ) -> list[ProgramSummary]:
         # Choose a version only after matching its entries. Sibling entries must stay hidden.
         rows = await self.session.execute(
@@ -118,9 +117,9 @@ class ConversationPrograms:
                 WHERE r.owner_actor_id=:owner AND r.kind='script' AND c IS NOT NULL AND r.deletion_id IS NULL
               ), {MATCHES}, versions AS (
                 SELECT (item->>'id')::uuid AS source_id,(item->>'revision')::int AS version,
-                       array_agg(u->>'entry') matched FROM hits GROUP BY 1,2
+                       array_agg(u->>'entry') matched, bool_and(u->>'suggestion' IS NOT NULL) suggested FROM hits GROUP BY 1,2
               )
-              SELECT {_SUMMARY},v.matched
+              SELECT {_SUMMARY},v.matched,v.suggested
               FROM workbench_registry_sources s JOIN versions v USING(source_id,version)
               WHERE s.owner_actor_id=:owner AND s.kind='script'
               ORDER BY s.name,s.source_id,s.version DESC LIMIT 13 OFFSET :offset
@@ -131,7 +130,14 @@ class ConversationPrograms:
         for row in rows.mappings():
             values = dict(row)
             matched = set(values.pop("matched"))
-            result.append(summary(CatalogEntry.model_validate(values), matched=matched))
+            suggested = values.pop("suggested")
+            result.append(
+                summary(
+                    CatalogEntry.model_validate(values),
+                    matched=matched,
+                    suggested=suggested,
+                )
+            )
         return result
 
     async def chosen_programs(

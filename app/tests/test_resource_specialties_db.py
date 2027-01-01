@@ -68,20 +68,24 @@ BANK, FUND = "ind_bank", "ind_fund"
 LOAN, STUDY = "spc_loan", "spc_study"
 
 
-def released(revision=3):
+def released(
+    revision: int = 3, *, industry_name: str = "Bank", topic_name: str = "Loans"
+) -> Catalog:
     return Catalog(
         revision,
         Definition(
             program=1,
             term=INDUSTRY,
             industries=(
-                Industry(code=BANK, label="Bank", meaning="Business", boundary="Test"),
+                Industry(
+                    code=BANK, label=industry_name, meaning="Business", boundary="Test"
+                ),
                 Industry(code=FUND, label="Fund", meaning="Business", boundary="Test"),
             ),
             specialties=(
                 Specialty(
                     code=LOAN,
-                    label="Loans",
+                    label=topic_name,
                     industry=BANK,
                     meaning="Business",
                     boundary="Test",
@@ -159,7 +163,9 @@ async def test_only_one_operation_supplies_the_service_and_topic(db):
         account = await svc.library.create_connection(OWNER, body("classified-pair"))
     app = application(db, remote)
     app.dependency_overrides[routes.service] = connected
-    client = SimpleNamespace(refresh=AsyncMock(return_value=released()))
+    client = SimpleNamespace(
+        refresh=AsyncMock(return_value=released()), current=released()
+    )
     app.dependency_overrides[classification_client] = lambda: client
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"
@@ -187,7 +193,10 @@ async def test_only_one_operation_supplies_the_service_and_topic(db):
         assert original.json()["classification"]["paths"] == ["Bank / Loans"]
         assert (await http.post(OPTIONS, json=b)).status_code == 200
         [(op, paths)] = await workshop(db, operations)
-        assert op["entry"] == fetch["unit"]["entry"] and paths == ["Bank / Loans"]
+        assert op["entry"] == fetch["unit"]["entry"] and paths == {
+            "paths": ["Bank / Loans"],
+            "suggestions": [],
+        }
         # Conversation filters narrow visible references before counting, without selecting.
         scoped = dict(view="units", **filters(specialties=[LOAN, STUDY]))
         ref = dict(
@@ -330,7 +339,7 @@ async def test_program_entry_and_whole_skill_share_one_filter_without_changing_v
                 )
     app = application(db, None)
     app.dependency_overrides[classification_client] = lambda: SimpleNamespace(
-        refresh=AsyncMock(return_value=released())
+        refresh=AsyncMock(return_value=released()), current=released()
     )
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"

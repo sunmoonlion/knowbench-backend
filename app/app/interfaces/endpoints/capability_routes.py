@@ -611,6 +611,7 @@ async def installation_view(
     revision: int | None = Query(None, ge=1),
     user: Principal = Depends(get_web_current_user),
     svc: Capabilities = Depends(service),
+    replica: Replica | None = Depends(classification_client),
 ):
     """Only the shared center opens one account or Skill, or its matching add form."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -620,6 +621,7 @@ async def installation_view(
             kind,
             asset_id,
             revision,
+            client=replica,
             q=q,
             after=after,
             service_id=service_id,
