@@ -25,15 +25,23 @@ class ReadingPin(BaseModel):
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
 
 
+class FactPin(BaseModel):
+    kind: Literal["table"]
+    rendition_no: int = Field(ge=1)
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    layer: Literal["raw", "standard"]
+    row_id: UUID
+
+
 class ReadingReference(BaseModel):
     reference: UUID
     purpose: TurnScene
     material_id: UUID
     version_no: int = Field(ge=1)
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
-    rendition: ReadingPin | None
-    kind: Literal["lines", "table", "pages"]
-    sheet: int = Field(ge=0)
+    rendition: ReadingPin | FactPin | None
+    kind: Literal["lines", "table", "pages", "facts"]
+    sheet: int | None = Field(ge=0)
     number: int = Field(ge=1)
     start: int | None = Field(ge=0)
     end: int | None = Field(gt=0)
@@ -41,6 +49,14 @@ class ReadingReference(BaseModel):
 
     @model_validator(mode="after")
     def coherent(self) -> "ReadingReference":
+        if isinstance(self.rendition, FactPin):
+            if self.kind != "facts" or any(
+                v is not None for v in (self.sheet, self.start, self.end)
+            ):
+                raise ValueError("Select one complete record")
+            return self
+        if self.kind == "facts" or self.sheet is None:
+            raise ValueError("Incomplete position")
         if self.start is None:
             if self.end is not None:
                 raise ValueError("Incomplete range")

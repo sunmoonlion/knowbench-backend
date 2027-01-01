@@ -53,8 +53,26 @@ def sample(purpose: TurnScene = "chat"):
     )
 
 
-async def test_private_reading_contract():
+@pytest.mark.parametrize("layer", [None, "raw", "standard"])
+async def test_private_reading_contract(layer):
     source = sample()
+    if layer:
+        pin = dict(
+            kind="table", rendition_no=2, sha256="c" * 64, layer=layer, row_id=uuid4()
+        )
+        candidate = source.model_dump() | dict(
+            rendition=pin, kind="facts", sheet=None, start=None, end=None
+        )
+        source = ReadingReference.model_validate(candidate)
+        for invalid in (
+            dict(sheet=0),
+            dict(start=0, end=1),
+            dict(rendition=None),
+            dict(kind="table"),
+            dict(rendition=pin | {"row_id": None}),
+        ):
+            with pytest.raises(ValidationError):
+                ReadingReference.model_validate(candidate | invalid)
     payload = source.model_dump(mode="json")
     root = ROOT
     lock = json.loads((root / "contracts/knowbase-user-data-lock.json").read_text())
@@ -83,7 +101,7 @@ async def test_private_reading_contract():
     with pytest.raises(ServiceUnavailableError):
         await client.reading_reference("exchanged", source.reference)
     with pytest.raises(ValidationError):
-        ReadingReference.model_validate(payload | {"end": None})
+        ReadingReference.model_validate(payload | {"end": None if not layer else 1})
 
 
 async def test_one_owner_one_preparation_and_no_dispatch(db):
