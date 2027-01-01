@@ -1,6 +1,6 @@
 """Record the actual HTTP steps/data contract with nonempty knowbase pins.
 
-Generated IDs, their view digest, timestamps and elapsed seconds are normalized;
+Generated IDs, upload links, view digests, timestamps and elapsed seconds are normalized;
 the response shape and data-source values remain exactly what the API returns.
 """
 
@@ -53,6 +53,11 @@ def record(payload):
         + hashlib.sha256(result["steps"]["task"]["task_id"].encode()).hexdigest()
     )
     data = result["data"]
+    for request in data["requests"]:
+        for item in request["items"]:
+            if item["upload_ref"] is not None:
+                assert re.fullmatch(r"[0-9a-f]{64}", item["upload_ref"])
+                item["upload_ref"] = hashlib.sha256(item["ref"].encode()).hexdigest()
     data.pop("view_digest")
     data["view_digest"] = hashlib.sha256(
         json.dumps(data, sort_keys=True).encode()

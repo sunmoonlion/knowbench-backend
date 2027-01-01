@@ -317,7 +317,7 @@ async def recheck_data_requests(
     session: AsyncSession = Depends(get_db_session),
     user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
 ) -> dict[str, Any]:
-    """「传好了，重新查」：用户去 knowbase 上传了采不来的那份，凭本人令牌请 knowbase 重解析。"""
+    """「传好了，重新查」：用户去 knowbase 上传了缺少的资料，凭本人令牌请 knowbase 重解析。"""
     repo = workbench_store(session)
     try:
         task = await repo.get_task(task_id, owner_actor_id=_actor(principal))

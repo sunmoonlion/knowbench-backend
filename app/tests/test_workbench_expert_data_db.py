@@ -158,8 +158,24 @@ class FakeKnowbase:
         assert kw["needs"] == []
         return self._revise()
 
-    async def resolution(self, user_token, resolution_id, revision=None):
-        return copy.deepcopy(self.revisions[(revision or len(self.revisions)) - 1])
+    async def resolution(
+        self,
+        user_token: str,
+        resolution_id: str,
+        revision: int | None = None,
+        *,
+        upload_for: str | None = None,
+    ) -> dict[str, Any]:
+        latest = copy.deepcopy(self.revisions[(revision or len(self.revisions)) - 1])
+        latest["upload_refs"] = {}
+        if upload_for:
+            self.upload_for = upload_for
+            latest["upload_refs"] = {
+                str(i): uuid.uuid4().hex * 2
+                for i, item in enumerate(latest["items"])
+                if item["status"] == "to_confirm"
+            }
+        return latest
 
     async def add_needs(self, subject, resolution_id, needs):
         self.calls.append(("add_needs", needs))
@@ -305,7 +321,13 @@ class DataPreparationDriver:
         self.planning = PlanningTurn()
         self.data_turn = data_turn
 
-    async def run_turn(self, thread_id, text, *, timeout):  # noqa: ASYNC109
+    async def run_turn(
+        self,
+        thread_id: str,
+        text: str,
+        *,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> TurnResult:
         if text.startswith("Plan this task"):
             return await self.planning.run_turn(thread_id, text, timeout=timeout)
         return await self.data_turn.run_turn(thread_id, text, timeout=timeout)
@@ -416,6 +438,7 @@ async def test_proposal_return_preserves_new_detail_and_respects_cancellation(
             repo = workbench_store(other)
             async with repo.transaction():
                 current = await repo.get_task_resolution(task_id, for_update=True)
+                assert current is not None
                 await repo.update_task_resolution(
                     task_id, detail={**current["detail"], "prematch": {"new": "keep"}}
                 )
@@ -436,6 +459,7 @@ async def test_proposal_return_preserves_new_detail_and_respects_cancellation(
             result = await request_data(repo, kb, task, PROPOSED[:1])
             assert result["request"] == "r2"
         row = await repo.get_task_resolution(task_id)
+        assert row is not None
         assert row["detail"]["prematch"] == {"new": "keep"}
         assert [r["id"] for r in row["detail"]["requests"]] == (
             ["r1"] if cancelled else ["r1", "r2"]
@@ -472,6 +496,7 @@ async def test_parallel_author_test_proposals_have_distinct_ids(
     assert {r["request"] for r in results} == {"r2", "r3"}
     async with db() as session:
         row = await workbench_store(session).get_task_resolution(task_id)
+        assert row is not None
         requests = row["detail"]["requests"]
         assert [r["id"] for r in requests] == ["r1", "r2", "r3"]
         assert [r["needs"][0]["key"] for r in requests] == [
@@ -504,6 +529,7 @@ async def test_provider_revision_conflict_is_not_reported_as_listed(
                 repo, world["kb"], await repo.get_task(task_id), PROPOSED
             )
         row = await repo.get_task_resolution(task_id)
+        assert row is not None
         assert [r["id"] for r in row["detail"]["requests"]] == ["r1"]
 
 
@@ -544,6 +570,7 @@ async def test_parallel_remote_proposals_do_not_overwrite_a_successful_request(
     assert sum(isinstance(r, dict) and r["request"] == "r2" for r in results) == 1
     async with db() as session:
         row = await workbench_store(session).get_task_resolution(task_id)
+        assert row is not None
         assert [r["id"] for r in row["detail"]["requests"]] == ["r1", "r2"]
         assert row["detail"]["requests"][1]["labels"] in (["one"], ["two"])
 
@@ -597,6 +624,7 @@ async def test_incomplete_data_turn_never_advances_even_with_text_or_proposals(
     async with db() as s:
         repo = workbench_store(s)
         resolution = await repo.get_task_resolution(task_id)
+        assert resolution is not None
         assert resolution["status"] != "ready"
         events = await repo.list_events(session_id=str(task["session_id"]))
         assert not any(e["type"] == "step/accepted" for e in events)
@@ -659,6 +687,13 @@ async def test_asking_lists_nothing_and_step_zero_proposes_the_data(
         assert (request["id"], request["status"]) == ("r1", "pending")
         assert [i["status"] for i in request["items"]] == ["resolved", "to_confirm"]
         assert request["items"][0]["ref"] == item_ref(request["items"][0])
+        assert request["items"][0]["upload_ref"] is None
+        link = request["items"][1]["upload_ref"]
+        assert re.fullmatch(r"[0-9a-f]{64}", link)
+        assert kb.upload_for == str(task_id)
+        again = (await http.get(f"/api/workbench/tasks/{task_id}/data")).json()
+        assert again["requests"][0]["items"][1]["upload_ref"] != link
+        assert again["view_digest"] == shown["view_digest"]
         assert [p["basis"] for p in shown["pinned"]] == ["frozen_binding"]
 
         # 确认：齐的本人签、钉，缺的交 knowfeed，委托接着等

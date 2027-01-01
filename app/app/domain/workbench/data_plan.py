@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,7 +34,7 @@ MAX_PINS = 200
 
 _REASONS = {
     "not_shown": "在 knowbase 里还没放开给 knowbench",
-    "not_collectable": "采不来，要本人到 knowbase 上传",
+    "not_collectable": "当前条件下不能补采",
     "unusable": "这份资料不能用（已禁用或许可不允许）",
     "ambiguous": "有几份对得上，要选一份",
     "waiting": "采集状态尚未核实，请重新核对采单",
@@ -93,7 +94,7 @@ class Plan:
 
 def plan(
     resolution: dict[str, Any],
-    needs: list[AnyDataRequest],
+    needs: Sequence[AnyDataRequest],
     bindings: tuple[FrozenBinding, ...] = (),
     *,
     picks: dict[str, dict[str, Any]] | None = None,

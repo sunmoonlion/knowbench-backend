@@ -133,13 +133,21 @@ class KnowbaseDataV2(KnowbaseClient):
         return info["name"], {(v["version_no"], v["sha256"]) for v in versions}
 
     async def resolution(
-        self, user_token: str, resolution_id: str, revision: int | None = None
+        self,
+        user_token: str,
+        resolution_id: str,
+        revision: int | None = None,
+        *,
+        upload_for: str | None = None,
     ) -> dict[str, Any]:
+        params = {"revision": str(revision)} if revision is not None else {}
+        if upload_for is not None:
+            params["upload_for"] = upload_for
         _, body, _ = await self._send(
             "GET",
             f"/resolutions/{_segment(resolution_id)}",
             user_token,
-            params={"revision": str(revision)} if revision else None,
+            params=params or None,
         )
         return body
 

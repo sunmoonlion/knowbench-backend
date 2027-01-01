@@ -239,7 +239,8 @@
             "max_count": 1,
             "min_count": 1,
             "description": "最近一年的年报",
-            "source_query": null
+            "source_query": null,
+            "classification_revision": null
           },
           {
             "key": "req1_2",
@@ -274,7 +275,8 @@
             "max_count": 1,
             "min_count": 1,
             "description": "上一年比较",
-            "source_query": null
+            "source_query": null,
+            "classification_revision": null
           }
         ],
         "items": [
@@ -306,7 +308,8 @@
             ],
             "candidates": [],
             "reason": null,
-            "ref": "req1_1:9e0c5fab7a1f"
+            "ref": "req1_1:9e0c5fab7a1f",
+            "upload_ref": null
           },
           {
             "need_key": "req1_2",
@@ -321,6 +324,7 @@
             "candidates": [],
             "reason": null,
             "ref": "req1_2:0be8f8435503",
+            "upload_ref": "6c8bc7edc665bbe6b5d76c00a85558657ff8d620a91364c2a81abf6901c60df2",
             "prematch": {
               "ref": "req1_2:0be8f8435503",
               "status": "available",
@@ -352,6 +356,6 @@
         "basis": "frozen_binding"
       }
     ],
-    "view_digest": "a7979279e17d4c8d2f259e5a97801c1cbd3239d7b599f9fbb562851aac2be361"
+    "view_digest": "05acc2ae978fa4a3dcf1ba5e2c9f57f9d3f13029b909d4685735a69356ad0e0c"
   }
 }

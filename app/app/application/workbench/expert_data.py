@@ -89,7 +89,12 @@ def preference_consumer(row: dict[str, Any]) -> str:
 
 class KnowbaseData(Protocol):
     async def resolution(
-        self, user_token: str, resolution_id: str, revision: int | None = None
+        self,
+        user_token: str,
+        resolution_id: str,
+        revision: int | None = None,
+        *,
+        upload_for: str | None = None,
     ) -> dict[str, Any]: ...
     async def confirm(
         self,
@@ -414,15 +419,22 @@ class ExpertData:
         if row is None or not pending or row.get("resolution_id") is None:
             return {}, None
         latest = await self.knowbase.resolution(
-            await user_token(), str(row["resolution_id"])
+            await user_token(),
+            str(row["resolution_id"]),
+            upload_for=str(row["task_id"]),
         )
+        # 只在本次展示中带短期引用。确认时复查的清单、供给请求都不含它。
+        links = latest["upload_refs"]
         out: dict[str, list[dict[str, Any]]] = {}
         needs: list[AnyDataRequest] = []
-        for r in pending:
-            scoped = _scoped(latest, request_needs(r))
-            needs += request_needs(r)
-            out[str(r["id"])] = [
-                {**entry, "ref": item_ref(entry)} for entry in scoped.get("items") or []
+        for request in pending:
+            requested = request_needs(request)
+            keys = {n.key for n in requested}
+            needs += requested
+            out[str(request["id"])] = [
+                {**entry, "ref": item_ref(entry), "upload_ref": links.get(str(index))}
+                for index, entry in enumerate(latest["items"])
+                if entry["need_key"] in keys
             ]
         entries = [e for items in out.values() for e in items]
         try:

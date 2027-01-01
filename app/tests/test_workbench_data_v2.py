@@ -95,16 +95,14 @@ def test_the_plan_pins_what_is_settled_and_confirms_what_is_missing():
     off = plan(resolution, NEEDS)
     assert off.problems == [] and off.incomplete == [
         "年报 600519.SH 2024-01-01–2024-12-31：暂不能补采",
-        "公告 600519.SH 2025-01-01–2025-12-31：采不来，要本人到 knowbase 上传",
+        "公告 600519.SH 2025-01-01–2025-12-31：当前条件下不能补采",
     ]
     on = plan(resolution, NEEDS, supply_enabled=True)
     assert on.problems == [] and [c["need_key"] for c in on.confirm] == ["annual"]
     assert [(p["item_id"], p["basis"], p["basis_ref"]) for p in on.pins] == [
         ("m1", "public", "public:disclosure")
     ]
-    assert on.incomplete == [
-        "公告 600519.SH 2025-01-01–2025-12-31：采不来，要本人到 knowbase 上传"
-    ]
+    assert on.incomplete == ["公告 600519.SH 2025-01-01–2025-12-31：当前条件下不能补采"]
     assert on.grant_items[0]["material_id"] == "m1"
 
 
@@ -158,7 +156,7 @@ def test_anything_may_go_and_gaps_are_only_recorded():
     assert done.problems == [] and done.pins == []
     assert done.incomplete == [
         "年报 600519.SH 2025-01-01–2025-12-31：你没要",
-        "年报 600519.SH 2024-01-01–2024-12-31：采不来，要本人到 knowbase 上传",
+        "年报 600519.SH 2024-01-01–2024-12-31：当前条件下不能补采",
     ]
     both = [candidate("m1"), candidate("m2")]
     unclear = {"items": [entry("ambiguous", candidates=both)]}
