@@ -9,6 +9,7 @@ from pydantic import AwareDatetime, Field
 from app.domain.workbench.capabilities import digest as fingerprint
 from app.domain.workbench.formal_method_generated import Digest, Strict
 from app.domain.workbench.registry_sources import RegisteredSource
+from app.domain.workbench.resource_catalog import Unit
 
 Action = Literal["disable", "resume", "withdraw", "delete"]
 DeletionBlock = Literal[
@@ -54,6 +55,7 @@ class PlatformAccess(Strict):
 
 
 class ProgramListing(RegisteredSource):
+    units: dict[str, Unit]
     access: Literal["owner"] | PlatformAccess
     state: State
     unread: bool

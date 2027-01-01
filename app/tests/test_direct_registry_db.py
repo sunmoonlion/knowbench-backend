@@ -120,9 +120,19 @@ async def test_author_registers_without_skill_or_incubation(author, db):
     versions = ROOT + "/sources/" + saved["source_id"]
     # The first listing has no prior controls or recommendation decisions.
     basis = digest([str(OWNER), saved["source_id"], 1, saved["digest"], 1, 0, 0])
+    catalog = await client.post(
+        ROOT + "/resources/search",
+        json={"kind": "program", "view": "units", "asset_id": saved["source_id"]},
+        headers=headers,
+    )
+    [listed] = catalog.json()["items"]
+    unit = listed["unit"]
+    assert unit["entry"] in program.program_contract.entries()
+    assert unit["revision"] == 1 and unit["classification"] is None
     assert (await client.get(versions + "?revision=1")).json() == [
         {
             **saved,
+            "units": {unit["entry"]: unit},
             "state": "active",
             "unread": False,
             "access": "owner",

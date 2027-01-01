@@ -39,6 +39,8 @@ class ResourceCenterStore(Protocol):
         extra: list[tuple[Resource, list[LicensedEntry]]],
         plan: Query | None,
         target: ResourceTarget | None,
+        *,
+        detail: bool,
     ) -> ResourceRows: ...
     async def resource_specialty_receipt(
         self, owner: str, operation: UUID, proof: str | None = None

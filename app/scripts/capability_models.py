@@ -1,5 +1,6 @@
 """One set of capability schema roots shared by the exporter and contract checks."""
 
+from app.domain.specialty_display import SpecialtyVocabulary
 from app.domain.workbench.capabilities import (
     ActionDecision,
     ConnectionCreate,
@@ -99,6 +100,12 @@ from app.domain.workbench.registry_sources import (
     ProgramEnvironmentRequestCommand,
     ProgramEnvironmentStatus,
     SelectEnvironment,
+)
+from app.domain.workbench.resource_catalog import (
+    PersonalResourcePage,
+    ResourceEdit,
+    ResourceSearch,
+    SpecialtyReceipt,
 )
 from app.domain.workbench.resource_handoffs import (
     HandoffChoice,
@@ -214,6 +221,11 @@ MODELS = (
     ResourceReceipt,
     Asset,
     InstallationView,
+    PersonalResourcePage,
+    ResourceEdit,
+    ResourceSearch,
+    SpecialtyReceipt,
+    SpecialtyVocabulary,
     PublicOperations,
     Selection,
     Call,

@@ -9,6 +9,7 @@ from uuid import UUID
 from app.application.ports.oauth import PageRecorder
 from app.application.workbench.operation_labels import account_labels
 from app.application.workbench.public_operations import listing_summary
+from app.application.workbench.resource_catalog import source_units
 from app.application.workbench.skill_programs import programs_for
 from app.application.workbench.tool_registry import (
     mcp_catalog,
@@ -202,6 +203,12 @@ class ResourceLibrary:
                 )
                 if published and published["status"] == "complete":
                     published_count = published["count"]
+        units = {}
+        if asset_id and selected:
+            versions = await source_units(
+                self.services, owner, "skill" if kind == "skill" else "mcp", asset_id
+            )
+            units = versions.get(selected["revision"], {})
         evidence = operation_evidence(self.services.operations, asset, selected)
         if evidence and selected:
             labels = await account_labels(self.repo, owner, [selected])
@@ -245,6 +252,7 @@ class ResourceLibrary:
             else None,
             "affected_sessions": affected,
             "operation_evidence": evidence,
+            "units": units,
             "published_count": published_count,
             "refresh": summary(selected),
             "connection_change": await self.repo.mcp_connection_receipt(

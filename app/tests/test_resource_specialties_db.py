@@ -162,6 +162,15 @@ async def test_only_one_operation_supplies_the_service_and_topic(db):
         assert original.status_code == 200, original.text
         assert original.json()["classification"]["paths"] == ["Bank / Loans"]
         assert (await http.post(OPTIONS, json=b)).status_code == 200
+        detail = f"{ROOT}/installations/connection"
+        pin = dict(asset_id=account["id"], revision=account["revision"])
+        opened = await http.get(detail, params=pin)
+        assert opened.status_code == 200, opened.text
+        refreshed = (await http.post(SEARCH, json={"view": "units"})).json()["items"]
+        assert opened.json()["units"] == {
+            r["unit"]["entry"]: r["unit"] for r in refreshed
+        }
+        assert (await http.get(detail)).json()["units"] == {}
         lookup = f"{OPTIONS}/{a['operation']}"
         assert (await http.get(lookup)).json() == original.json()
         assert (await http.post(OPTIONS, json=a)).json() == original.json()
@@ -204,6 +213,7 @@ async def test_only_one_operation_supplies_the_service_and_topic(db):
         assert (await http.get(lookup)).status_code == 200
         app.dependency_overrides[get_web_current_user] = lambda: principal(OTHER)
         assert (await http.get(lookup)).status_code == 404
+        assert (await http.get(detail, params=pin)).status_code == 404
         assert (await http.post(OPTIONS, json=a)).status_code == 404
         assert (await http.post(SEARCH, json={"view": "units"})).json()["total"] == 0
         app.dependency_overrides[get_web_current_user] = lambda: principal(OWNER)
@@ -215,6 +225,9 @@ async def test_only_one_operation_supplies_the_service_and_topic(db):
                 {"id": account["id"]},
             )
         assert (await http.get(lookup)).status_code == 404
+        disabled = await http.get(detail, params=pin)
+        assert disabled.status_code == 200, disabled.text
+        assert disabled.json()["units"] == {}
         assert (await http.post(OPTIONS, json=a)).status_code == 404
         assert (await http.post(SEARCH, json={"view": "units"})).json()["total"] == 0
         assert not remote.calls
@@ -300,6 +313,24 @@ async def test_program_entry_and_whole_skill_share_one_filter_without_changing_v
         assert (await page(**filters(services=[BANK], specialties=[STUDY])))[
             "total"
         ] == 0
+        current = (await page())["items"]
+        installed = await http.get(
+            f"{ROOT}/installations/skill",
+            params=dict(asset_id=skill["id"], revision=skill["revision"]),
+        )
+        assert installed.status_code == 200, installed.text
+        assert installed.json()["units"] == {
+            "skill": next(r["unit"] for r in current if r["kind"] == "skill")
+        }
+        versions = await http.get(f"{ROOT}/sources/{sid}", params=dict(revision=2))
+        assert versions.status_code == 200, versions.text
+        assert [v["version"] for v in versions.json()] == [2, 1]
+        for v in versions.json():
+            assert v["units"] == {
+                r["unit"]["entry"]: r["unit"]
+                for r in current
+                if r["kind"] == "program" and r["unit"]["revision"] == v["version"]
+            }
         matching = await page(**filters(specialties=[LOAN, STUDY]))
         assert (matching["total"], matching["skill_count"]) == (2, 1)
         # The current program's purpose must not bring in a different entry from v1.

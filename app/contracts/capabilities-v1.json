@@ -133,6 +133,18 @@
         "AvailableOriginals"
       ]
     },
+    "GET /workbench/method-skill-center/resources/specialties": {
+      "request": [],
+      "response": [
+        "SpecialtyVocabulary"
+      ]
+    },
+    "GET /workbench/method-skill-center/resources/specialties/{operation}": {
+      "request": [],
+      "response": [
+        "SpecialtyReceipt"
+      ]
+    },
     "GET /workbench/method-skill-center/services/{service_id}/operations": {
       "request": [],
       "response": [
@@ -470,6 +482,22 @@
         "TrialReceipt"
       ]
     },
+    "POST /workbench/method-skill-center/resources/search": {
+      "request": [
+        "ResourceSearch"
+      ],
+      "response": [
+        "PersonalResourcePage"
+      ]
+    },
+    "POST /workbench/method-skill-center/resources/specialties": {
+      "request": [
+        "ResourceEdit"
+      ],
+      "response": [
+        "SpecialtyReceipt"
+      ]
+    },
     "POST /workbench/method-skill-center/skill-imports": {
       "request": [],
       "response": [
@@ -721,6 +749,9 @@
     "OriginalReceipt": {
       "$ref": "#/$defs/OriginalReceipt"
     },
+    "PersonalResourcePage": {
+      "$ref": "#/$defs/PersonalResourcePage"
+    },
     "ProgramChange": {
       "$ref": "#/$defs/ProgramChange"
     },
@@ -793,11 +824,17 @@
     "ResourceDecision": {
       "$ref": "#/$defs/ResourceDecision"
     },
+    "ResourceEdit": {
+      "$ref": "#/$defs/ResourceEdit"
+    },
     "ResourcePage": {
       "$ref": "#/$defs/ResourcePage"
     },
     "ResourceReceipt": {
       "$ref": "#/$defs/ResourceReceipt"
+    },
+    "ResourceSearch": {
+      "$ref": "#/$defs/ResourceSearch"
     },
     "ReviewedDefaults": {
       "$ref": "#/$defs/ReviewedDefaults"
@@ -831,6 +868,12 @@
     },
     "SkillReceipt": {
       "$ref": "#/$defs/SkillReceipt"
+    },
+    "SpecialtyReceipt": {
+      "$ref": "#/$defs/SpecialtyReceipt"
+    },
+    "SpecialtyVocabulary": {
+      "$ref": "#/$defs/SpecialtyVocabulary"
     },
     "Target": {
       "$ref": "#/$defs/Target"
@@ -1372,6 +1415,53 @@
         "updated_at"
       ],
       "title": "Asset",
+      "type": "object"
+    },
+    "Assignment": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "format": "uuid",
+          "title": "Operation",
+          "type": "string"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
+        "classification_revision": {
+          "title": "Classification Revision",
+          "type": "integer"
+        },
+        "affiliations": {
+          "patternProperties": {
+            "^ind_[a-z0-9]{4,12}$": {
+              "items": {
+                "pattern": "^spc_[a-z0-9]{4,12}$",
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "title": "Affiliations",
+          "type": "object"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        }
+      },
+      "required": [
+        "operation",
+        "revision",
+        "classification_revision",
+        "affiliations",
+        "paths"
+      ],
+      "title": "Assignment",
       "type": "object"
     },
     "AssistanceApproval": {
@@ -4014,6 +4104,54 @@
       "title": "Correction",
       "type": "object"
     },
+    "Criterion": {
+      "additionalProperties": false,
+      "properties": {
+        "industry": {
+          "anyOf": [
+            {
+              "pattern": "^ind_[a-z0-9]{4,12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Industry"
+        },
+        "services": {
+          "default": [],
+          "items": {
+            "pattern": "^ind_[a-z0-9]{4,12}$",
+            "type": "string"
+          },
+          "title": "Services",
+          "type": "array"
+        },
+        "specialties": {
+          "default": [],
+          "items": {
+            "pattern": "^spc_[a-z0-9]{4,12}$",
+            "type": "string"
+          },
+          "title": "Specialties",
+          "type": "array"
+        },
+        "descendants": {
+          "default": false,
+          "title": "Descendants",
+          "type": "boolean"
+        },
+        "unclassified": {
+          "default": false,
+          "title": "Unclassified",
+          "type": "boolean"
+        }
+      },
+      "title": "Criterion",
+      "type": "object"
+    },
     "DataTransfer": {
       "additionalProperties": false,
       "properties": {
@@ -5410,6 +5548,31 @@
       "title": "FileManifestFields",
       "type": "object"
     },
+    "Filter": {
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "exclusiveMinimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/Criterion"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Choices",
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "choices"
+      ],
+      "title": "Filter",
+      "type": "object"
+    },
     "FormalFunctionDetail": {
       "additionalProperties": false,
       "properties": {
@@ -6746,6 +6909,41 @@
       "title": "Impact",
       "type": "object"
     },
+    "IndustryOption": {
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "active": {
+          "title": "Active",
+          "type": "boolean"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Parent"
+        }
+      },
+      "required": [
+        "code",
+        "label",
+        "active",
+        "parent"
+      ],
+      "title": "IndustryOption",
+      "type": "object"
+    },
     "InspectionRequest": {
       "additionalProperties": false,
       "properties": {
@@ -6791,6 +6989,13 @@
     "InstallationView": {
       "additionalProperties": false,
       "properties": {
+        "units": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Unit"
+          },
+          "title": "Units",
+          "type": "object"
+        },
         "published_count": {
           "anyOf": [
             {
@@ -6914,6 +7119,7 @@
         }
       },
       "required": [
+        "units",
         "authorization",
         "operation_evidence",
         "asset",
@@ -9327,6 +9533,54 @@
       "title": "PairedTarget",
       "type": "object"
     },
+    "PersonalResourcePage": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/Resource"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "source_count": {
+          "title": "Source Count",
+          "type": "integer"
+        },
+        "unit_count": {
+          "title": "Unit Count",
+          "type": "integer"
+        },
+        "skill_count": {
+          "title": "Skill Count",
+          "type": "integer"
+        },
+        "total": {
+          "title": "Total",
+          "type": "integer"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "string"
+        },
+        "checked_at": {
+          "format": "date-time",
+          "title": "Checked At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "items",
+        "source_count",
+        "unit_count",
+        "skill_count",
+        "total",
+        "revision",
+        "checked_at"
+      ],
+      "title": "PersonalResourcePage",
+      "type": "object"
+    },
     "PlannedConnection": {
       "additionalProperties": false,
       "properties": {
@@ -10743,6 +10997,13 @@
           ],
           "default": null
         },
+        "units": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Unit"
+          },
+          "title": "Units",
+          "type": "object"
+        },
         "access": {
           "anyOf": [
             {
@@ -10793,6 +11054,7 @@
         "kind",
         "name",
         "digest",
+        "units",
         "access",
         "state",
         "unread",
@@ -12626,6 +12888,196 @@
       "title": "RepositoryInput",
       "type": "object"
     },
+    "Resource": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "enum": [
+                "materials",
+                "data"
+              ],
+              "type": "string"
+            }
+          ],
+          "title": "Id"
+        },
+        "kind": {
+          "enum": [
+            "mcp",
+            "skill",
+            "program"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "purpose": {
+          "default": "",
+          "title": "Purpose",
+          "type": "string"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Origin"
+        },
+        "account": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Account"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "program_callers": {
+          "anyOf": [
+            {
+              "enum": [
+                "codex",
+                "runtime",
+                "both",
+                "varies"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Program Callers"
+        },
+        "version_count": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version Count"
+        },
+        "recommended_version": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recommended Version"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "disabled",
+            "withdrawn",
+            "deleting",
+            "deleted",
+            "disconnected",
+            "reauth_required",
+            "task",
+            "missing_dependency",
+            "missing_contract",
+            "no_operations"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Unit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "attention": {
+          "default": false,
+          "title": "Attention",
+          "type": "boolean"
+        },
+        "has_update": {
+          "default": false,
+          "title": "Has Update",
+          "type": "boolean"
+        },
+        "changed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Changed At"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "status"
+      ],
+      "title": "Resource",
+      "type": "object"
+    },
     "ResourceAuthorityRef": {
       "additionalProperties": false,
       "properties": {
@@ -12768,6 +13220,55 @@
         "contexts"
       ],
       "title": "ResourceDecision",
+      "type": "object"
+    },
+    "ResourceEdit": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "format": "uuid",
+          "title": "Operation",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/ResourceTarget"
+        },
+        "expected_revision": {
+          "minimum": 0,
+          "title": "Expected Revision",
+          "type": "integer"
+        },
+        "classification_revision": {
+          "exclusiveMinimum": 0,
+          "title": "Classification Revision",
+          "type": "integer"
+        },
+        "service_industries": {
+          "items": {
+            "pattern": "^ind_[a-z0-9]{4,12}$",
+            "type": "string"
+          },
+          "title": "Service Industries",
+          "type": "array"
+        },
+        "specialties": {
+          "items": {
+            "pattern": "^spc_[a-z0-9]{4,12}$",
+            "type": "string"
+          },
+          "title": "Specialties",
+          "type": "array"
+        }
+      },
+      "required": [
+        "operation",
+        "target",
+        "expected_revision",
+        "classification_revision",
+        "service_industries",
+        "specialties"
+      ],
+      "title": "ResourceEdit",
       "type": "object"
     },
     "ResourceLoad": {
@@ -13305,6 +13806,154 @@
         "values"
       ],
       "title": "ResourceScope",
+      "type": "object"
+    },
+    "ResourceSearch": {
+      "additionalProperties": false,
+      "properties": {
+        "view": {
+          "default": "sources",
+          "enum": [
+            "sources",
+            "units"
+          ],
+          "title": "View",
+          "type": "string"
+        },
+        "classification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Filter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "asset_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asset Id"
+        },
+        "term": {
+          "default": "",
+          "maxLength": 160,
+          "title": "Term",
+          "type": "string"
+        },
+        "locale": {
+          "default": "zh-CN",
+          "enum": [
+            "zh-CN",
+            "en"
+          ],
+          "title": "Locale",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "mcp",
+                "skill",
+                "program"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "attention": {
+          "default": false,
+          "title": "Attention",
+          "type": "boolean"
+        },
+        "page": {
+          "default": 1,
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Page",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        }
+      },
+      "title": "ResourceSearch",
+      "type": "object"
+    },
+    "ResourceTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Entry",
+          "type": "string"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "definition": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Definition",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "mcp",
+            "skill",
+            "program"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "asset_id": {
+          "format": "uuid",
+          "title": "Asset Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry",
+        "revision",
+        "definition",
+        "kind",
+        "asset_id"
+      ],
+      "title": "ResourceTarget",
       "type": "object"
     },
     "ReturnLocation": {
@@ -15418,6 +16067,92 @@
       "title": "SlotSourcePolicy",
       "type": "object"
     },
+    "SpecialtyOption": {
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "active": {
+          "title": "Active",
+          "type": "boolean"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Parent"
+        },
+        "industry": {
+          "title": "Industry",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "label",
+        "active",
+        "parent",
+        "industry"
+      ],
+      "title": "SpecialtyOption",
+      "type": "object"
+    },
+    "SpecialtyReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/ResourceTarget"
+        },
+        "classification": {
+          "$ref": "#/$defs/Assignment"
+        }
+      },
+      "required": [
+        "target",
+        "classification"
+      ],
+      "title": "SpecialtyReceipt",
+      "type": "object"
+    },
+    "SpecialtyVocabulary": {
+      "properties": {
+        "classification_revision": {
+          "title": "Classification Revision",
+          "type": "integer"
+        },
+        "industries": {
+          "items": {
+            "$ref": "#/$defs/IndustryOption"
+          },
+          "title": "Industries",
+          "type": "array"
+        },
+        "specialties": {
+          "items": {
+            "$ref": "#/$defs/SpecialtyOption"
+          },
+          "title": "Specialties",
+          "type": "array"
+        }
+      },
+      "required": [
+        "classification_revision",
+        "industries",
+        "specialties"
+      ],
+      "title": "SpecialtyVocabulary",
+      "type": "object"
+    },
     "SuggestionChoice": {
       "additionalProperties": false,
       "properties": {
@@ -16446,6 +17181,50 @@
         "scope"
       ],
       "title": "UncoveredScenario",
+      "type": "object"
+    },
+    "Unit": {
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Entry",
+          "type": "string"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "definition": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Definition",
+          "type": "string"
+        },
+        "purpose": {
+          "title": "Purpose",
+          "type": "string"
+        },
+        "classification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Assignment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "entry",
+        "revision",
+        "definition",
+        "purpose",
+        "classification"
+      ],
+      "title": "Unit",
       "type": "object"
     },
     "UsageLabel": {

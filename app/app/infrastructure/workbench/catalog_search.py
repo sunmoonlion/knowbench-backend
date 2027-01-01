@@ -265,7 +265,14 @@ class CatalogSearch(ResourceSpecialties):
         extra: list[tuple[Resource, list[LicensedEntry]]],
         plan: Query | None,
         target: ResourceTarget | None,
+        *,
+        detail: bool,
     ) -> ResourceRows:
+        # Details already return all entries of one authorized source. Never lift the directory limit.
+        if detail and not (
+            query.kind and query.asset_id and query.view == "units" and query.page == 1
+        ):
+            raise ValueError("Expected one specific source")
         zh = query.locale == "zh-CN"
         labels = (
             {
@@ -323,7 +330,7 @@ class CatalogSearch(ResourceSpecialties):
             term=fold(query.term),
             asset=str(query.asset_id) if query.asset_id else None,
             attention=query.attention,
-            size=query.limit,
+            size=None if detail else query.limit,
             offset=(query.page - 1) * query.limit,
             extra=json.dumps(extras),
             labels=json.dumps(labels),

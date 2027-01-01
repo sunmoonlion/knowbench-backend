@@ -118,15 +118,14 @@ async def world(db, *, multi=False):
 
 
 async def test_multi_entry_license_never_exposes_another_launch(db):
-    from app.application.workbench.platform_programs import versions
-    from app.application.workbench.resource_catalog import search
+    from app.application.workbench.resource_catalog import program_versions, search
     from app.domain.workbench.resource_catalog import ResourceSearch
 
     factory, executor, sample, _, _ = await world(db, multi=True)
     async with db() as s:
         svc = factory(WorkbenchRepository(s))
         registry = svc.formal_sources.registry
-        visible = await versions(svc, OWNER, SUBJECT, sample.source_id, 2)
+        visible = await program_versions(svc, OWNER, SUBJECT, sample.source_id, 2)
         [listing] = visible
         page = await search(
             svc,
@@ -138,6 +137,7 @@ async def test_multi_entry_license_never_exposes_another_launch(db):
             (row.unit.entry, row.unit.revision) for row in page.items if row.unit
         ] == [("cli", 2)]
         assert listing.access != "owner" and listing.program_contract is not None
+        assert list(listing.units) == ["cli"]
         assert listing.access.entry_key == "cli"
         assert listing.program_contract.entrypoint.kind == "cli"
         assert not listing.program_contract.alternatives
@@ -199,6 +199,7 @@ async def test_authorized_versions_only_and_no_management(db):
         assert response.status_code == 200, response.text
         [listing] = response.json()
         assert listing["access"]["reference"] and listing["access"]["trial"]
+        assert list(listing["units"]) == ["run.py"]
         assert listing["recommendation_basis"] is None
         assert not any(
             x in response.text

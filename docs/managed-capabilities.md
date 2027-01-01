@@ -405,6 +405,15 @@ private deployment configuration after approving the amount and period.
 
 `scripts/capability_models.py` 登记提供方模型。`capabilities-v1.json` 的 `models` 按名称引用共享的 `$defs`，同名且字段不同的定义按完整引用区分。`operations` 从实际路由取得本文件覆盖的请求体和响应模型。只列入至少一侧有登记模型的接口。另一侧列表为空只表示未覆盖，路径、查询参数和认证仍须核对路由。
 
+工具与技能库在 `/workbench/method-skill-center` 下按本人身份读取。下表对应 `capabilities-v1` 的请求与应答。页面不得从名称、显示分组或当前推荐版本推断原入口的分类。
+
+| 调用方与路径 | 字段及核对范围 |
+|---|---|
+| 来源与具体能力两种视图 POST `resources/search` | `view` 为 `sources` 或 `units`，按 `classification` 中的同版分组筛选。按权核到单项后再汇总。分别返回来源数、总能力数和其中的完整 Skill 数。续页须带原列表修订 |
+| 筛选、编辑 GET `resources/specialties` | 同一份 `SpecialtyVocabulary` 只投影发布修订、行业、专业及路径关系。选择和校验源由 KnowBase 维护 |
+| 连接、已安装 Skill 及程序版本详情 GET `installations/{kind}`、`sources/{source_id}` | `units` 以该版获准的操作名、`skill` 或程序入口键索引。无可见项时为空对象。单项带版本、定义摘要、用途和可空归属。平台版仅显示获准的入口 |
+| 本人调整 POST `resources/specialties`，中断查回 GET `resources/specialties/{operation}` | 以原操作号、资源、单项、版本、定义摘要、预期归属修订和词表修订核对。查回重新核可见性。原归属保留决定时的路径，筛选和调整均不授予执行权 |
+
 审阅时先看字段增减、必填项和默认值，再按下方的请求或响应去核对调用方。嵌套字段会列出变更前后的相关接口，删除接口时仍能查到原引用。此文件用于开发核对，HTTP 请求、响应仍按各自的业务模型传输。
 
 提供方和消费者一起提交契约、样例和网页 SHA-256 锁。测试逐个还原独立模型，核对实际 HTTP 响应、严格解析和凭据隔离。

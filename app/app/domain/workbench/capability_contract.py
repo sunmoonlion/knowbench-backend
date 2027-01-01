@@ -31,6 +31,7 @@ from app.domain.workbench.method_capabilities import (
 from app.domain.workbench.operation_labels import Label
 from app.domain.workbench.platform_skills import PlatformOffer, PlatformPin
 from app.domain.workbench.program_drafts import ProgramSource
+from app.domain.workbench.resource_catalog import Unit
 from app.domain.workbench.resource_delegation import (
     DelegationOption,
     ResourceAuthorityRef,
@@ -265,6 +266,7 @@ class OperationEvidence(OperationReview):
 
 
 class InstallationView(Strict):
+    units: dict[str, Unit]
     published_count: int | None = None
     platform_offers: list[PlatformOffer] = Field(default_factory=list)
     history: SkillHistory | None = None

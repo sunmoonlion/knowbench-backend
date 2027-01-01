@@ -9,17 +9,20 @@ from uuid import UUID
 
 from app.application.classification_replica import Pending, Replica
 from app.application.errors.exceptions import AppException, ServiceUnavailableError
-from app.application.workbench.platform_programs import published
-from app.domain.classification import Catalog, Selection
+from app.application.workbench.platform_programs import Edition, published
+from app.domain.classification import Catalog, Query, Selection
 from app.domain.specialty_display import affiliation_paths
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
 from app.domain.workbench.method_capabilities import ProgramCaller
+from app.domain.workbench.program_controls import ProgramListing
 from app.domain.workbench.resource_catalog import (
+    Kind,
     LicensedEntry,
     PersonalResourcePage,
     Resource,
     ResourceEdit,
+    ResourceRows,
     ResourceSearch,
     ResourceTarget,
     SpecialtyReceipt,
@@ -68,6 +71,112 @@ async def current_catalog(client: Replica | None) -> Catalog:
     raise ServiceUnavailableError(code="classification_unavailable")
 
 
+async def _rows(
+    svc: Capabilities,
+    owner: str,
+    query: ResourceSearch,
+    editions: Iterable[Edition],
+    *,
+    plan: Query | None = None,
+    target: ResourceTarget | None = None,
+    detail: bool = False,
+) -> ResourceRows:
+    items = list(_builtins(query.locale)) if not query.asset_id else []
+    licenses: dict[UUID, list[LicensedEntry]] = {}
+    groups: dict[UUID, list[Edition]] = {}
+    for row in editions:
+        groups.setdefault(row.source.source_id, []).append(row)
+    for sid, group in groups.items():
+        first = group[0]
+        src = first.source
+        if src.program_contract is None:
+            raise NotFound("Program contract unavailable")
+        limits: list[ProgramCaller | None] = []
+        licenses[sid] = []
+        for r in group:
+            if contract := r.source.program_contract:
+                limits.append(contract.caller_limit)
+                licenses[sid].append(
+                    LicensedEntry(
+                        r.license.source.entry,
+                        r.source.version,
+                        contract.purpose,
+                        r.source.digest,
+                        r.license.basis,
+                    )
+                )
+        items.append(
+            Resource(
+                id=sid,
+                kind="program",
+                name=src.name,
+                version=str(src.version),
+                origin="平台提供" if query.locale == "zh-CN" else "Platform",
+                purpose=src.program_contract.purpose,
+                status="active",
+                revision=src.version,
+                version_count=len(group),
+                program_callers=_callers(limits),
+                changed_at=first.registered_at,
+            )
+        )
+    return await svc.repo.resource_page(
+        owner,
+        query,
+        svc.operations,
+        {slug: release.offer.release for slug, release in svc.platform_skills.items()}
+        if query.kind in (None, "skill")
+        else {},
+        [
+            (item, licenses.get(item.id, []) if isinstance(item.id, UUID) else [])
+            for item in items
+        ],
+        plan,
+        target,
+        detail=detail,
+    )
+
+
+async def source_units(
+    svc: Capabilities,
+    owner: str,
+    kind: Kind,
+    source_id: UUID,
+    editions: Iterable[Edition] = (),
+) -> dict[int, dict[str, Unit]]:
+    """Resolve the very same authorized units as the directory, keyed by exact edition."""
+    query = ResourceSearch(kind=kind, asset_id=source_id, view="units")
+    rows = await _rows(svc, owner, query, editions, detail=True)
+    result: dict[int, dict[str, Unit]] = {}
+    for item in rows.items:
+        if unit := item.unit:
+            result.setdefault(unit.revision, {})[unit.entry] = unit
+    return result
+
+
+async def program_versions(
+    svc: Capabilities, owner: str, subject: str | None, source_id: UUID, revision: int
+) -> list[ProgramListing]:
+    editions = await published(svc.formal_sources, subject, source_id=source_id)
+    if editions:
+        entries = await source_units(
+            svc, owner, "program", source_id, editions.values()
+        )
+        items = [
+            row.listing(entries.get(row.source.version, {}))
+            for row in editions.values()
+        ]
+        if items[0].version != revision:
+            raise StaleStateVersion("Reload available program versions")
+        return items
+    sources = await svc.repo.program_versions(owner, source_id, revision)
+    entries = await source_units(svc, owner, "program", source_id)
+    return [
+        ProgramListing.model_validate({**row, "units": entries.get(row["version"], {})})
+        for row in sources
+    ]
+
+
 async def search(
     svc: Capabilities,
     owner: str,
@@ -85,67 +194,15 @@ async def search(
             plan = catalog.plan(query.classification.choices)
         except ValueError as exc:
             raise WorkbenchError("Check service industry and specialty") from exc
-    items = list(_builtins(query.locale))
-    licenses: dict[UUID, list[LicensedEntry]] = {}
+    editions = {}
     if query.kind in (None, "program"):
-        subject = await svc.repo.subject_of_actor(owner)
-        groups = {}
-        for row in (
-            await published(
-                svc.formal_sources,
-                subject,
-                source_id=query.asset_id,
-                lock=target is not None,
-            )
-        ).values():
-            groups.setdefault(row.source.source_id, []).append(row)
-        for sid, group in groups.items():
-            first = group[0]
-            src = first.source
-            licenses[sid] = [
-                LicensedEntry(
-                    r.license.source.entry,
-                    r.source.version,
-                    r.source.program_contract.purpose,
-                    r.source.digest,
-                    r.license.basis,
-                )
-                for r in group
-                if r.source.program_contract
-            ]
-            items.append(
-                Resource(
-                    id=sid,
-                    kind="program",
-                    name=src.name,
-                    version=str(src.version),
-                    origin="平台提供" if query.locale == "zh-CN" else "Platform",
-                    purpose=src.program_contract.purpose,
-                    status="active",
-                    revision=src.version,
-                    version_count=len(group),
-                    program_callers=_callers(
-                        r.source.program_contract.caller_limit
-                        for r in group
-                        if r.source.program_contract
-                    ),
-                    changed_at=first.registered_at,
-                )
-            )
-    result = await svc.repo.resource_page(
-        owner,
-        query,
-        svc.operations,
-        {slug: release.offer.release for slug, release in svc.platform_skills.items()}
-        if query.kind in (None, "skill")
-        else {},
-        [
-            (item, licenses.get(item.id, []) if isinstance(item.id, UUID) else [])
-            for item in items
-        ],
-        plan,
-        target,
-    )
+        editions = await published(
+            svc.formal_sources,
+            await svc.repo.subject_of_actor(owner),
+            source_id=query.asset_id,
+            lock=target is not None,
+        )
+    result = await _rows(svc, owner, query, editions.values(), plan=plan, target=target)
     total = result.sources if query.view == "sources" else result.units
     revision = digest(
         [

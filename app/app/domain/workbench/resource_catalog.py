@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from app.domain.classification import Filter, IndustryCode, SpecialtyCode
-from app.domain.workbench.resource_history import Strict
+from app.domain.workbench.capabilities import Strict
 
 Kind = Literal["mcp", "skill", "program"]
 Builtin = Literal["materials", "data"]

@@ -8,7 +8,7 @@ from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from test_calls_db import migration
+from test_calls_db import later_migrations, migration
 from test_workbench_ledger_db import ROOT
 from test_workbench_ledger_db import empty_db as empty_db
 
@@ -47,6 +47,12 @@ def _round_trip(conn: Connection) -> None:
         assert (step.revision, step.down_revision) == (revision, previous)
         chain.append(step)
         previous = revision
+    # Later steps also replace constraints on attempts, tasks and sessions.
+    # Always unwind them first and compare the entire restored catalog.
+    for step in later_migrations("20261221_0166_program_entries.py"):
+        assert step.down_revision == previous
+        chain.append(step)
+        previous = step.revision
     original = _catalog(conn)
     with Operations.context(MigrationContext.configure(conn)):
         for step in reversed(chain):

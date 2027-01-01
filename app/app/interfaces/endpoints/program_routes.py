@@ -15,8 +15,10 @@ from app.application.workbench import (
     program_recommendations,
     program_samples,
     program_trials,
+    resource_catalog,
     source_tasks,
 )
+from app.application.workbench.capabilities import Capabilities
 from app.domain.security import Principal
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.explanation_permissions import (
@@ -131,14 +133,14 @@ async def program_versions(
     response: Response,
     revision: int = Query(ge=1, le=2147483647),
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
+    svc: Capabilities = Depends(service),
+) -> list[ProgramListing]:
     """The program detail opens only versions of the selected, still-visible row."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        from app.application.workbench.platform_programs import versions
-
-        return await versions(svc, _actor(user), user.subject, source_id, revision)
+        return await resource_catalog.program_versions(
+            svc, _actor(user), user.subject, source_id, revision
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

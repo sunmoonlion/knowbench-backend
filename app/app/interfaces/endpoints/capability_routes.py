@@ -20,7 +20,7 @@ from fastapi.responses import (
     Response,
     StreamingResponse,
 )
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.application.classification_replica import Replica
 from app.application.workbench import (
@@ -64,7 +64,7 @@ from app.application.workbench.turn_inventory import declarations
 from app.application.workbench.turn_search import search
 from app.bootstrap.workbench import knowbase_v2
 from app.domain.security import Principal
-from app.domain.specialty_display import vocabulary
+from app.domain.specialty_display import SpecialtyVocabulary, vocabulary
 from app.domain.workbench.capabilities import (
     ActionDecision,
     CapabilityError,
@@ -408,7 +408,7 @@ async def specialty_options(
     response: Response,
     user: Principal = Depends(get_web_current_user),
     replica: Replica | None = Depends(classification_client),
-) -> dict[str, JsonValue]:
+) -> SpecialtyVocabulary:
     """The center's picker uses the same active release for browsing and corrections."""
     response.headers["Cache-Control"] = "private, no-store"
     _actor(user)

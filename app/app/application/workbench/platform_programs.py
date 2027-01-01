@@ -7,13 +7,13 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
-from app.domain.workbench.errors import NotFound, StaleStateVersion
+from app.domain.workbench.errors import NotFound
 from app.domain.workbench.program_controls import PlatformAccess, ProgramListing
 from app.domain.workbench.registry_sources import RegisteredSource
+from app.domain.workbench.resource_catalog import Unit
 from app.domain.workbench.source_licenses import SourceLicense
 
 if TYPE_CHECKING:
-    from app.application.workbench.capabilities import Capabilities
     from app.application.workbench.formal_methods import FormalMethods
 
 
@@ -24,7 +24,7 @@ class Edition:
     epoch: int
     registered_at: datetime
 
-    def listing(self) -> ProgramListing:
+    def listing(self, units: dict[str, Unit]) -> ProgramListing:
         rights = self.license.program
         assert rights
         info = self.source.model_dump()
@@ -38,6 +38,7 @@ class Edition:
             )
         return ProgramListing(
             **info,
+            units=units,
             access=PlatformAccess(
                 entry_key=key,
                 reference=rights.reference,
@@ -102,21 +103,6 @@ async def published(
             source, record, row["control_revision"], row["registered_at"]
         )
     return result
-
-
-async def versions(
-    svc: Capabilities, owner: str, subject: str | None, source_id: UUID, revision: int
-) -> list[ProgramListing]:
-    rows = await published(svc.formal_sources, subject, source_id=source_id)
-    if not rows:
-        return [
-            ProgramListing.model_validate(row)
-            for row in await svc.repo.program_versions(owner, source_id, revision)
-        ]
-    items = [row.listing() for row in rows.values()]
-    if items[0].version != revision:
-        raise StaleStateVersion("Reload available program versions")
-    return items
 
 
 async def resolve(

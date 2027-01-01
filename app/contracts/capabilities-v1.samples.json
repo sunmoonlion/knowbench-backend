@@ -45,6 +45,7 @@
     "updated_at": "2026-11-13T00:00:00Z"
   },
   "InstallationView": {
+    "units": {},
     "authorization": null,
     "operation_evidence": {},
     "asset": null,

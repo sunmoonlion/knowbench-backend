@@ -181,6 +181,7 @@ public_operations = {
 }
 installation = {
     "authorization": None,
+    "units": {},
     "operation_evidence": {},
     "asset": None,
     "services": [
