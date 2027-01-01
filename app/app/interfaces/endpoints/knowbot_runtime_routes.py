@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -571,7 +572,7 @@ def _http(exc: WorkbenchError) -> AppException:
     return AppException(code=exc.code, status_code=exc.http_status, msg=exc.message)
 
 
-def _out(body: dict[str, Any], status_code: int = 200) -> JSONResponse:
+def _out(body: Mapping[str, object], status_code: int = 200) -> JSONResponse:
     return JSONResponse(content=body, status_code=status_code, headers=NO_STORE)
 
 

@@ -16,6 +16,7 @@ from app.application.classification_replica import Replica
 from app.application.ports.capability_services import MethodMarket
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.registry_catalog import Installation, SceneRegistry
+from app.application.workbench.resource_catalog import SourceCatalog, resource_plan
 from app.application.workbench.reviewer_choices import ReviewerChoices
 from app.domain.classification import Filter
 from app.domain.workbench.capabilities import (
@@ -238,9 +239,7 @@ class FormalMethods:
         subject: str,
         classification: Filter | None = None,
         client: Replica | None = None,
-    ) -> dict:
-        from app.application.workbench.resource_catalog import resource_plan
-
+    ) -> SourceCatalog:
         plan = await resource_plan(classification, client)
         return await self.registry.sources(subject, plan)
 

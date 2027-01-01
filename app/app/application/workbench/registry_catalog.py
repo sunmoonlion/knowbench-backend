@@ -7,7 +7,11 @@ from typing import Any
 from uuid import UUID
 
 from app.application.workbench import platform_programs
-from app.application.workbench.resource_catalog import UnitRef, workshop_matches
+from app.application.workbench.resource_catalog import (
+    SourceCatalog,
+    UnitRef,
+    workshop_matches,
+)
 from app.domain.workbench.capabilities import (
     CapabilityError,
     require_open_protocol,
@@ -257,7 +261,7 @@ class SceneRegistry:
                     )
         raise NotFound("Operation unavailable")
 
-    async def sources(self, subject: str, plan: ResourcePlan | None) -> dict[str, Any]:
+    async def sources(self, subject: str, plan: ResourcePlan | None) -> SourceCatalog:
         async with self.repo.transaction():
             owner = await self.methods._owner(subject)
             assets = await self.repo.capability_assets(owner)
@@ -266,8 +270,8 @@ class SceneRegistry:
             from app.domain.workbench.capabilities import tool_key
 
             labels = await account_labels(self.repo, owner, assets)
-            captions = {}
-            candidates = []
+            captions: dict[int, dict[str, str | bool]] = {}
+            candidates: list[FormalMethodSource] = []
             lookups: dict[FormalMethodSource, int] = {}
             # Keep local installations until each is checked. A shared operation has one
             # catalog entry, but two accounts cannot supply parts of a single match.

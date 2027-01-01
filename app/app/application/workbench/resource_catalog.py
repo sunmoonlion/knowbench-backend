@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, TypedDict
 from uuid import UUID
 
+from pydantic import JsonValue
+
 from app.application.classification_replica import Pending, Replica
 from app.application.errors.exceptions import AppException, ServiceUnavailableError
 from app.application.workbench.platform_programs import Edition, published
@@ -287,6 +289,12 @@ UnitRef = tuple[Kind, str, int, str]
 class Match(TypedDict):
     paths: list[str]
     suggestions: list[str]
+
+
+class SourceCatalog(TypedDict):
+    items: list[dict[str, JsonValue]]
+    labels: list[dict[str, str | bool] | None]
+    specialty_matches: dict[str, Match] | None
 
 
 async def workshop_matches(
