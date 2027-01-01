@@ -18,6 +18,7 @@ from app.domain.workbench.method_capabilities import ProgramCaller
 from app.domain.workbench.program_controls import ProgramListing
 from app.domain.workbench.resource_catalog import (
     CandidateSource,
+    Classification,
     Kind,
     LicensedEntry,
     PersonalResourcePage,
@@ -107,6 +108,7 @@ async def _rows(
                         contract.purpose,
                         r.source.digest,
                         r.license.basis,
+                        r.source.release_digest()[7:],
                     )
                 )
         items.append(
@@ -282,8 +284,8 @@ async def workshop_matches(
             if unit := row.unit:
                 i = refs[row.kind, str(row.id), unit.revision, unit.entry]
                 paths = matches.setdefault(str(i), [])
-                if unit.classification:
-                    paths.extend(p for p in unit.classification.paths if p not in paths)
+                if selected := unit.classification or unit.public_classification:
+                    paths.extend(p for p in selected.paths if p not in paths)
         if query.page * query.limit >= page.total:
             return matches
         query = query.model_copy(
@@ -364,6 +366,17 @@ async def _save_choice(
         unit.classification.revision if unit.classification else 0
     ) != body.expected_revision:
         raise StaleStateVersion("Check the latest classification")
+    groups = checked_groups(
+        catalog, body, unit.classification or unit.public_classification
+    )
+    return await svc.repo.save_resource_specialty(
+        owner, body, proof, groups, affiliation_paths(catalog, groups)
+    )
+
+
+def checked_groups(
+    catalog: Catalog, body: ResourceAffiliation, prior: Classification | None
+) -> dict[str, list[str]]:
     if catalog.revision != body.classification_revision:
         raise StaleStateVersion("Check the current classification")
     try:
@@ -376,7 +389,6 @@ async def _save_choice(
         )
     except ValueError as exc:
         raise WorkbenchError("Check service industry and specialty") from exc
-    prior = unit.classification
     if (not prior and not groups) or (
         prior
         and prior.classification_revision == catalog.revision
@@ -384,9 +396,7 @@ async def _save_choice(
         == {k: set(v) for k, v in groups.items()}
     ):
         raise StaleStateVersion("This classification is already current")
-    return await svc.repo.save_resource_specialty(
-        owner, body, proof, groups, affiliation_paths(catalog, groups)
-    )
+    return groups
 
 
 async def receipt(svc: Capabilities, owner: str, operation: UUID) -> SpecialtyReceipt:

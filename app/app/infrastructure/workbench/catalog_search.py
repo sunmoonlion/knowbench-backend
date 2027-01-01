@@ -37,7 +37,7 @@ services AS (
 ),
 accounts AS (
  SELECT a.id::text AS id, a.name,a.revision,a.updated_at,e->>'account' AS account,
-        e->>'url' AS url,s.name AS origin,s.purpose,s.id AS service,s.environment,
+        e->>'url' AS url,s.name AS origin,s.purpose,s.id AS service,s.environment,s.revision AS public_revision,
         ARRAY(SELECT jsonb_array_elements_text(e->'terms')) || s.terms AS terms,
         CASE WHEN s.id IS NULL AND a.status!='disconnected' THEN 'disabled' ELSE a.status END AS status,
         s.id IS NULL OR COALESCE(r.pending OR r.failed OR cardinality(r.held)>0,false) AS notice,
@@ -72,6 +72,7 @@ SELECT jsonb_build_object('kind','mcp','id',id,'name',name,'revision',revision,'
  terms,enabled::text,
  CASE WHEN p.key IS NOT NULL THEN jsonb_build_object('entry',p.key,
     'revision',revision,'basis',p.value->>'basis',
+    'public',jsonb_build_array(service,public_revision,p.value->>'digest'),
     'purpose',left(coalesce(d.descriptor->>'description',''),1000)) END
 FROM accounts a LEFT JOIN LATERAL jsonb_each(enabled) p ON true
 LEFT JOIN workbench_mcp_contracts d ON d.service_id=a.service::uuid AND d.environment=a.environment
@@ -84,7 +85,9 @@ SELECT jsonb_build_object('kind','skill','id',a.id,'revision',a.revision,'name',
   'has_update',updated,'attention',updated OR missing OR a.status='reauth_required'),
   ARRAY(SELECT jsonb_array_elements_text(e->'terms')) || lower(label), NULL::text,
   CASE WHEN a.status='active' AND e->>'sha' IS NOT NULL THEN
-    jsonb_build_object('entry','skill','revision',a.revision,'basis',e->>'sha','purpose',e->>'purpose') END
+    jsonb_build_object('entry','skill','revision',a.revision,'basis',e->>'sha','purpose',e->>'purpose',
+       'public',CASE WHEN e->>'imported'='platform' THEN
+         jsonb_build_array(e->'platform'->>'slug',e->'platform'->>'release',e->'platform'->>'sha256') END) END
 FROM workbench_capability_assets a JOIN workbench_skill_installations i ON i.current_id=a.id
 CROSS JOIN LATERAL (SELECT a.catalog_entry) AS x(e)
 CROSS JOIN LATERAL (SELECT
@@ -153,7 +156,8 @@ WHERE idx.owner_actor_id=:owner
 """
 
 _EXTRA = """
-SELECT item,terms || coalesce(e->>'term',''),e->>'license',e-'license'-'term'
+SELECT item,terms || coalesce(e->>'term',''),e->>'license',(e-'license'-'term'-'release') ||
+        jsonb_build_object('public',jsonb_build_array(item->>'id',e->>'revision',e->>'release'))
  FROM jsonb_to_recordset(CAST(:extra AS jsonb)) AS t(item jsonb, terms text[],entries jsonb)
  LEFT JOIN LATERAL jsonb_array_elements(entries) AS v(e) ON true
 """
@@ -169,7 +173,7 @@ MATCHES = """
           AS c(services text[],specialties text[],unclassified boolean)
     ), visible AS NOT MATERIALIZED (
        SELECT item,proof, :term<>'' AND (:term=ANY(terms) OR lower(seed->>'entry')=:term) AS exact,
-          seed-'basis' || jsonb_build_object('definition',
+          seed->'public' AS shared,seed-'basis'-'public' || jsonb_build_object('definition',
             encode(sha256(convert_to(jsonb_build_array(item->>'kind',item->>'id',seed->>'entry',
                CASE WHEN item->>'kind'='program' THEN seed->>'revision' END,seed->>'basis')::text,'UTF8')),'hex')) AS unit
        FROM catalog WHERE (CAST(:asset AS text) IS NULL OR item->>'id'=CAST(:asset AS text))
@@ -183,7 +187,8 @@ MATCHES = """
          AND (:term='' OR EXISTS (SELECT FROM unnest(terms) t WHERE strpos(t,:term)>0)
            OR strpos(lower(seed->>'entry'),:term)>0 OR strpos(lower(seed->>'purpose'),:term)>0)
     ), hits AS NOT MATERIALIZED (
-       SELECT item,proof,coalesce(exact,false) exact,unit||jsonb_build_object('classification',to_jsonb(a)) AS u
+       SELECT item,proof,coalesce(exact,false) exact,unit||jsonb_build_object(
+          'classification',to_jsonb(a),'public_classification',to_jsonb(h)) AS u
        FROM visible
        LEFT JOIN LATERAL (
            SELECT operation,revision,classification_revision,affiliations,paths FROM workbench_resource_specialties
@@ -192,11 +197,18 @@ MATCHES = """
              AND entry=unit->>'entry' AND definition=unit->>'definition'
            ORDER BY revision DESC LIMIT 1
        ) a ON unit IS NOT NULL
+       LEFT JOIN LATERAL (
+           SELECT revision,classification_revision,affiliations,paths FROM workbench_public_specialties
+           WHERE kind=item->>'kind' AND source=shared->>0 AND entry=unit->>'entry'
+             AND asset_revision=(shared->>1)::int AND definition=shared->>2
+           ORDER BY revision DESC LIMIT 1
+       ) h ON shared IS NOT NULL
+       CROSS JOIN LATERAL (SELECT coalesce(a.affiliations,h.affiliations)) chosen(groups)
        WHERE NOT EXISTS(SELECT FROM choices) OR (unit IS NOT NULL AND EXISTS(
           SELECT FROM choices c WHERE CASE WHEN c.unclassified THEN
-            a.affiliations IS NULL OR a.affiliations=jsonb_build_object()
+            chosen.groups IS NULL OR chosen.groups=jsonb_build_object()
           ELSE EXISTS (
-            SELECT FROM jsonb_each(a.affiliations) g
+            SELECT FROM jsonb_each(chosen.groups) g
             WHERE (cardinality(c.services)=0 OR g.key=ANY(c.services))
               AND (cardinality(c.specialties)=0 OR g.value ?| c.specialties)
           ) END))

@@ -79,7 +79,6 @@
     "updated_at": "2026-11-13T00:00:00Z",
     "operation_id": "44444444-4444-4444-8444-444444444444",
     "classification": {
-      "operation": "44444444-4444-4444-8444-444444444444",
       "revision": 1,
       "classification_revision": 3,
       "affiliations": {
@@ -89,7 +88,8 @@
       },
       "paths": [
         "Bank / Loans"
-      ]
+      ],
+      "operation": "44444444-4444-4444-8444-444444444444"
     }
   },
   "InstallationView": {

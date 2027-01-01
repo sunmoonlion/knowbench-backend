@@ -82,6 +82,22 @@ ACTIONS = {
         "knowbench.integration",
         "knowbench.manager"
     ],
+    "public_specialties": [
+        "knowbench.integration",
+        "knowbench.manager"
+    ],
+    "public_specialty_choices": [
+        "knowbench.integration",
+        "knowbench.manager"
+    ],
+    "correct_public_specialty": [
+        "knowbench.integration",
+        "knowbench.manager"
+    ],
+    "public_specialty_receipt": [
+        "knowbench.integration",
+        "knowbench.manager"
+    ],
     "intake_registry": [
         "knowbench.integration",
         "knowbench.operations"
@@ -196,10 +212,14 @@ PAGES = {
         "knowbench.manager",
         "knowbench.operations"
     ],
+    "resource-specialties": [
+        "knowbench.integration",
+        "knowbench.manager"
+    ],
     "program-environments": [
         "knowbench.environment",
         "knowbench.manager",
         "knowbench.operations"
     ]
 }
-VERSION = "ca38a15153b58c7b0b5c54f4c59ed3640bad7396f8deae09332eb7ab32490b6d"
+VERSION = "4bf9da6fe9dd03c26a88522d9089bfc45afc56e6f1306cc8d77ab4e03e090760"

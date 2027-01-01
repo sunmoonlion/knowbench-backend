@@ -21,6 +21,9 @@ from app.interfaces.http.admin.environment_review import (
     router as environment_review_router,
 )
 from app.interfaces.http.admin.mcp_intake import router as admin_intake_router
+from app.interfaces.http.admin.public_specialties import (
+    router as public_specialty_router,
+)
 from app.interfaces.http.admin.runtime_issues import router as issues_router
 from app.interfaces.http.admin.selection import router as staff_router
 from app.interfaces.http.admin.special_agents import router as special_router
@@ -71,6 +74,7 @@ router.include_router(web_auth_router)
 router.include_router(admin_diagnostics_router)
 router.include_router(personal_intake_router)
 router.include_router(admin_intake_router)
+router.include_router(public_specialty_router)
 router.include_router(environment_review_router)
 router.include_router(delivery_metrics_router)
 router.include_router(center_pending_router)

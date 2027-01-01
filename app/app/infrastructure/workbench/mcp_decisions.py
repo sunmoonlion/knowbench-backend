@@ -1,6 +1,9 @@
 """Independent integration review of an exact anonymous listing. No account inspection."""
 
+from uuid import UUID
+
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import (
     AppException,
@@ -8,10 +11,12 @@ from app.application.errors.exceptions import (
     NotFoundError,
 )
 from app.application.workbench.public_operations import complete_public
+from app.domain.security import Principal
 from app.domain.security.staff_policy import VERSION
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.mcp_reviews import Receipt, ReviewRequest
+from app.domain.workbench.mcp_services import McpService
 from app.infrastructure.external.relationship import independent
 from app.infrastructure.workbench.mcp_deployments import latest, registry, state
 from app.infrastructure.workbench.mcp_intake import REVIEW, actor, one
@@ -78,6 +83,43 @@ async def recent(db, staff):
     return [Receipt.model_validate(row) for row in rows]
 
 
+async def check_public_decision(
+    db: AsyncSession,
+    staff: Principal,
+    spec: McpService,
+    revision: int,
+    basis: str | None,
+) -> tuple[UUID, dict[str, str], UUID]:
+    """Lock the deployment and verify both the public list and reviewer independence."""
+    who = reviewer(staff)
+    await lock_service(db, spec)
+    deployment = await latest(db, spec, lock=True)
+    if state(spec, deployment) != "ready" or deployment.actor_id == who:
+        raise ForbiddenError()
+    request = await one(
+        db,
+        """SELECT r.id,r.revision,u.issuer,u.organization,u.subject
+        FROM workbench_mcp_requests r JOIN auth_user u ON u.id=r.owner_actor_id
+        WHERE r.id=:id AND r.state='accepted' AND r.service_id=:sid AND r.owner_actor_id<>:who
+          AND u.surface='web'""",
+        id=deployment.request_id,
+        sid=spec.service_id,
+        who=who,
+    )
+    if not request:
+        raise NotFoundError()
+    try:
+        listing, tools = await complete_public(
+            WorkbenchRepository(db), spec, revision, basis
+        )
+    except WorkbenchError as exc:
+        raise AppException(exc.code, exc.http_status) from exc
+    if listing["id"] != deployment.attempt:
+        raise AppException("registration_changed", 409)
+    conflict = await independent(request, staff, "disposition")
+    return deployment.attempt, {tool["name"]: digest(tool) for tool in tools}, conflict
+
+
 async def decide(db, staff, settings, service_id, body: ReviewRequest, check_staff):
     who = reviewer(staff)
     proof = digest([str(service_id), body.model_dump(mode="json")])
@@ -92,41 +134,18 @@ async def decide(db, staff, settings, service_id, body: ReviewRequest, check_sta
         spec = registry(settings).get(service_id)
         if not spec:
             raise NotFoundError()
-        await lock_service(db, spec)
-        deployment = await latest(db, spec, lock=True)
-        if state(spec, deployment) != "ready" or deployment.actor_id == who:
-            raise ForbiddenError()
-        request = await one(
-            db,
-            """SELECT r.id,r.revision,u.issuer,u.organization,u.subject
-            FROM workbench_mcp_requests r JOIN auth_user u ON u.id=r.owner_actor_id
-            WHERE r.id=:id AND r.state='accepted' AND r.service_id=:sid AND r.owner_actor_id<>:who
-              AND u.surface='web'""",
-            id=deployment.request_id,
-            sid=service_id,
-            who=who,
+        attempt, public, conflict = await check_public_decision(
+            db, staff, spec, body.revision, body.basis
         )
-        if not request:
-            raise NotFoundError()
-        try:
-            listing, tools = await complete_public(
-                WorkbenchRepository(db), spec, body.revision, body.basis
-            )
-        except WorkbenchError as exc:
-            raise AppException(exc.code, exc.http_status) from exc
-        if listing["id"] != deployment.attempt:
-            raise AppException("registration_changed", 409)
-        conflict = await independent(request, staff, "disposition")
         if await check_staff() != staff:
             raise ForbiddenError()
-        public = {tool["name"]: digest(tool) for tool in tools}
         current = {row.rule_digest: row for row in await rules(db, [spec])}
         items = []
         for item in body.items:
             row = current.get(item.rule_digest)
             if not row:
                 raise AppException("registration_changed", 409)
-            review = option(row, spec, public.get(row.native_name), deployment.attempt)
+            review = option(row, spec, public.get(row.native_name), attempt)
             if (
                 not review
                 or review.previous != item.previous
@@ -149,7 +168,7 @@ async def decide(db, staff, settings, service_id, body: ReviewRequest, check_sta
             who=who,
             op=body.operation_id,
             sid=service_id,
-            attempt=deployment.attempt,
+            attempt=attempt,
             proof=proof,
             basis=body.basis,
             check=conflict,

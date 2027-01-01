@@ -1423,11 +1423,6 @@
     "Assignment": {
       "additionalProperties": false,
       "properties": {
-        "operation": {
-          "format": "uuid",
-          "title": "Operation",
-          "type": "string"
-        },
         "revision": {
           "title": "Revision",
           "type": "integer"
@@ -1455,14 +1450,19 @@
           },
           "title": "Paths",
           "type": "array"
+        },
+        "operation": {
+          "format": "uuid",
+          "title": "Operation",
+          "type": "string"
         }
       },
       "required": [
-        "operation",
         "revision",
         "classification_revision",
         "affiliations",
-        "paths"
+        "paths",
+        "operation"
       ],
       "title": "Assignment",
       "type": "object"
@@ -3155,6 +3155,47 @@
         "revision"
       ],
       "title": "CandidateSource",
+      "type": "object"
+    },
+    "Classification": {
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
+        "classification_revision": {
+          "title": "Classification Revision",
+          "type": "integer"
+        },
+        "affiliations": {
+          "patternProperties": {
+            "^ind_[a-z0-9]{4,12}$": {
+              "items": {
+                "pattern": "^spc_[a-z0-9]{4,12}$",
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "title": "Affiliations",
+          "type": "object"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "classification_revision",
+        "affiliations",
+        "paths"
+      ],
+      "title": "Classification",
       "type": "object"
     },
     "CliEntrypoint": {
@@ -17450,6 +17491,16 @@
               "type": "null"
             }
           ]
+        },
+        "public_classification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Classification"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -17457,7 +17508,8 @@
         "revision",
         "definition",
         "purpose",
-        "classification"
+        "classification",
+        "public_classification"
       ],
       "title": "Unit",
       "type": "object"

@@ -37,12 +37,15 @@ class ResourceEdit(ResourceAffiliation):
     expected_revision: int = Field(ge=0, strict=True)
 
 
-class Assignment(Strict):
-    operation: UUID
+class Classification(Strict):
     revision: int
     classification_revision: int
     affiliations: dict[IndustryCode, tuple[SpecialtyCode, ...]]
     paths: tuple[str, ...]
+
+
+class Assignment(Classification):
+    operation: UUID
 
 
 class SpecialtyReceipt(Strict):
@@ -53,6 +56,7 @@ class SpecialtyReceipt(Strict):
 class Unit(UnitKey):
     purpose: str
     classification: Assignment | None
+    public_classification: Classification | None
 
 
 class ResourceCriteria(Strict):
@@ -141,6 +145,7 @@ class LicensedEntry:
     purpose: str
     basis: str
     license: str
+    release: str
 
 
 @dataclass(frozen=True)
