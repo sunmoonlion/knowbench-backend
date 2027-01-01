@@ -17,6 +17,7 @@ from app.domain.workbench.capability_contract import (
     InstallationView,
     PublicOperations,
     Selection,
+    SkillImportResult,
 )
 from app.domain.workbench.connection_changes import (
     ConnectionChange,
@@ -220,6 +221,7 @@ MODELS = (
     ProgramReferences,
     ResourceReceipt,
     Asset,
+    SkillImportResult,
     InstallationView,
     PersonalResourcePage,
     ResourceEdit,

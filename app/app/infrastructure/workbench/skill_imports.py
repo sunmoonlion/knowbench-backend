@@ -118,8 +118,13 @@ class SkillImports(SkillVersions):
     async def skill_import_receipt(self, owner, operation_id):
         result = await self.session.execute(
             text("""
-            SELECT preview_id,operation_id,confirmation_digest,asset_id,installed_at
-            FROM workbench_skill_imports WHERE owner_actor_id=:owner AND operation_id=:operation
+            SELECT i.preview_id,i.operation_id,i.confirmation_digest,i.asset_id,i.installed_at,
+                   s.operation,s.revision,s.classification_revision,s.affiliations,s.paths
+            FROM workbench_skill_imports i
+            LEFT JOIN workbench_resource_specialties s
+              ON s.owner_actor_id=i.owner_actor_id AND s.operation=i.operation_id
+             AND s.request_hash=i.confirmation_digest AND s.kind='skill' AND s.asset_id=i.asset_id
+            WHERE i.owner_actor_id=:owner AND i.operation_id=:operation
         """),
             {"owner": owner, "operation": operation_id},
         )

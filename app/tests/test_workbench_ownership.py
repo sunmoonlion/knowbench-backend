@@ -60,6 +60,7 @@ OWNERS = {
         "program_recommendations": "program_recommendations",
         "program_repository": "program_environment_request_operations program_environment_requests registry_sources",
         "program_selections": "program_environment_selections program_search registry_sources",
+        "resource_specialties": "resource_specialties",
         "service_functions": "registry_service_functions",
         "skill_checks": "skill_installations",
         "skill_imports": "skill_imports",
@@ -86,13 +87,13 @@ OWNERS = {
         "session_events": "session_events",
         "task_attempts": "attempts interactions tasks",
         "trial_retention": "approval_log calls commands external_checks method_authorizations native_grants projects sessions task_resource_decisions tasks test_cases",
-        "turn_control": "commands tasks turn_requests turn_stops",
+        "turn_control": "commands reading_drafts tasks turn_requests turn_stops",
         "usage_ledger": "budget_ledger",
     },
     "exchange": {
         "resource_handoffs": "resource_handoffs",
         "resource_returns": "resource_returns",
-        "supply_handovers": "task_data task_outputs task_resolution",
+        "supply_handovers": "delivery_files task_data task_resolution",
         "usage_outbox": "usage_outbox",
     },
 }

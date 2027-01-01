@@ -31,6 +31,7 @@ from app.domain.workbench.capability_contract import (  # noqa: E402
     InstallationView,
     PublicOperations,
     Selection,
+    SkillImportResult,
 )
 from app.domain.workbench.formal_method_calls import (  # noqa: E402
     FormalMethodCatalogResponse,
@@ -301,6 +302,20 @@ examples = {
     m.__name__: m.model_validate(v).model_dump(mode="json", exclude_unset=True)
     for m, v in [
         (Asset, asset),
+        (
+            SkillImportResult,
+            dict(
+                skill,
+                operation_id=CID,
+                classification=dict(
+                    operation=CID,
+                    revision=1,
+                    classification_revision=3,
+                    affiliations={"ind_bank": ["spc_loan"]},
+                    paths=["Bank / Loans"],
+                ),
+            ),
+        ),
         (InstallationView, installation),
         (PublicOperations, public_operations),
         (Selection, selection),

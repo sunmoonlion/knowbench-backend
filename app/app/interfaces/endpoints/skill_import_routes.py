@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from app.application.classification_replica import Replica
 from app.application.workbench import skill_imports, skill_suggestions
 from app.domain.security import Principal
-from app.domain.workbench.capability_contract import Asset
+from app.domain.workbench.capability_contract import SkillImportResult
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.skill_installation import (
     SkillConfirmation,
@@ -21,6 +22,7 @@ from app.domain.workbench.skill_suggestions import (
     SuggestionReceipt,
     SuggestionRequest,
 )
+from app.infrastructure.external.classification_sync import classification_client
 from app.interfaces.endpoints.capability_dependencies import (
     method_read_service,
     service,
@@ -113,19 +115,20 @@ async def cancel_skill_import(
 @router.post(
     _SKILL_IMPORTS + "/{preview_id}/confirm",
     status_code=201,
-    response_model=Asset,
+    response_model=SkillImportResult,
     response_model_exclude_unset=True,
 )
 async def confirm_skill_import(
     preview_id: UUID,
     body: SkillConfirmation,
+    replica: Replica | None = Depends(classification_client),
     handoff: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
     try:
         return await skill_imports.install(
-            svc, _actor(user), preview_id, body, handoff=handoff
+            svc, _actor(user), preview_id, body, handoff=handoff, replica=replica
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc
@@ -133,7 +136,7 @@ async def confirm_skill_import(
 
 @router.get(
     _SKILL_IMPORTS + "/results/{operation_id}",
-    response_model=Asset,
+    response_model=SkillImportResult,
     response_model_exclude_unset=True,
 )
 async def skill_import_receipt(

@@ -25,13 +25,16 @@ class ResourceTarget(UnitKey):
     asset_id: UUID
 
 
-class ResourceEdit(Strict):
-    operation: UUID
-    target: ResourceTarget
-    expected_revision: int = Field(ge=0, strict=True)
+class ResourceAffiliation(Strict):
     classification_revision: int = Field(gt=0, strict=True)
     service_industries: tuple[IndustryCode, ...]
     specialties: tuple[SpecialtyCode, ...]
+
+
+class ResourceEdit(ResourceAffiliation):
+    operation: UUID
+    target: ResourceTarget
+    expected_revision: int = Field(ge=0, strict=True)
 
 
 class Assignment(Strict):

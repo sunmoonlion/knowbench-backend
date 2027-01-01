@@ -160,7 +160,7 @@
     "GET /workbench/method-skill-center/skill-imports/results/{operation_id}": {
       "request": [],
       "response": [
-        "Asset"
+        "SkillImportResult"
       ]
     },
     "GET /workbench/method-skill-center/skill-imports/{preview_id}": {
@@ -509,7 +509,7 @@
         "SkillConfirmation"
       ],
       "response": [
-        "Asset"
+        "SkillImportResult"
       ]
     },
     "POST /workbench/method-skill-center/skills/{asset_id}/decisions": {
@@ -859,6 +859,9 @@
     },
     "SkillImpact": {
       "$ref": "#/$defs/SkillImpact"
+    },
+    "SkillImportResult": {
+      "$ref": "#/$defs/SkillImportResult"
     },
     "SkillPage": {
       "$ref": "#/$defs/SkillPage"
@@ -13078,6 +13081,39 @@
       "title": "Resource",
       "type": "object"
     },
+    "ResourceAffiliation": {
+      "additionalProperties": false,
+      "properties": {
+        "classification_revision": {
+          "exclusiveMinimum": 0,
+          "title": "Classification Revision",
+          "type": "integer"
+        },
+        "service_industries": {
+          "items": {
+            "pattern": "^ind_[a-z0-9]{4,12}$",
+            "type": "string"
+          },
+          "title": "Service Industries",
+          "type": "array"
+        },
+        "specialties": {
+          "items": {
+            "pattern": "^spc_[a-z0-9]{4,12}$",
+            "type": "string"
+          },
+          "title": "Specialties",
+          "type": "array"
+        }
+      },
+      "required": [
+        "classification_revision",
+        "service_industries",
+        "specialties"
+      ],
+      "title": "ResourceAffiliation",
+      "type": "object"
+    },
     "ResourceAuthorityRef": {
       "additionalProperties": false,
       "properties": {
@@ -13225,19 +13261,6 @@
     "ResourceEdit": {
       "additionalProperties": false,
       "properties": {
-        "operation": {
-          "format": "uuid",
-          "title": "Operation",
-          "type": "string"
-        },
-        "target": {
-          "$ref": "#/$defs/ResourceTarget"
-        },
-        "expected_revision": {
-          "minimum": 0,
-          "title": "Expected Revision",
-          "type": "integer"
-        },
         "classification_revision": {
           "exclusiveMinimum": 0,
           "title": "Classification Revision",
@@ -13258,15 +13281,28 @@
           },
           "title": "Specialties",
           "type": "array"
+        },
+        "operation": {
+          "format": "uuid",
+          "title": "Operation",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/ResourceTarget"
+        },
+        "expected_revision": {
+          "minimum": 0,
+          "title": "Expected Revision",
+          "type": "integer"
         }
       },
       "required": [
-        "operation",
-        "target",
-        "expected_revision",
         "classification_revision",
         "service_industries",
-        "specialties"
+        "specialties",
+        "operation",
+        "target",
+        "expected_revision"
       ],
       "title": "ResourceEdit",
       "type": "object"
@@ -14780,6 +14816,17 @@
     "SkillConfirmation": {
       "additionalProperties": false,
       "properties": {
+        "classification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceAffiliation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "switch": {
           "anyOf": [
             {
@@ -15354,6 +15401,92 @@
         "basis"
       ],
       "title": "SkillImpact",
+      "type": "object"
+    },
+    "SkillImportResult": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "connection",
+            "skill"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "disabled",
+            "disconnected",
+            "reauth_required"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectionDetail"
+            },
+            {
+              "$ref": "#/$defs/SkillDetail"
+            }
+          ],
+          "title": "Detail"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "operation_id": {
+          "format": "uuid",
+          "title": "Operation Id",
+          "type": "string"
+        },
+        "classification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Assignment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "revision",
+        "status",
+        "detail",
+        "created_at",
+        "updated_at",
+        "operation_id",
+        "classification"
+      ],
+      "title": "SkillImportResult",
       "type": "object"
     },
     "SkillObservation": {

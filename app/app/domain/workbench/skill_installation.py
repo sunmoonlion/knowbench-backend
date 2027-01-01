@@ -17,6 +17,7 @@ from pydantic import UUID4, Field, TypeAdapter, ValidationError, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError, Strict
 from app.domain.workbench.platform_skills import PlatformInput, PlatformPin
+from app.domain.workbench.resource_catalog import ResourceAffiliation
 from app.domain.workbench.skill_dependencies import (
     EditionRequirement,
     SkillOperationRequirement,
@@ -211,6 +212,9 @@ class SkillPage(Strict):
 
 
 class SkillConfirmation(Strict):
+    classification: ResourceAffiliation | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     switch: SkillSwitch | None = None
     operation_id: UUID4
     kind: Literal["repository", "written", "markdown", "zip", "platform"]

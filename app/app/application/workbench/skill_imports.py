@@ -9,7 +9,9 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel
 
+from app.application.classification_replica import Replica
 from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench import resource_catalog
 from app.application.workbench import skill_versions as versions
 from app.application.workbench.resource_handoffs import require_open
 from app.application.workbench.skill_programs import verify_choices
@@ -17,6 +19,7 @@ from app.application.workbench.skill_suggestions import attach_evidence
 from app.domain.workbench.capabilities import CapabilityError, digest, public_asset
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.platform_skills import PlatformInput, published
+from app.domain.workbench.resource_catalog import Assignment
 from app.domain.workbench.skill_installation import (
     TECHNICAL_NAME,
     ArchiveInput,
@@ -165,6 +168,15 @@ async def preview(svc: Capabilities, owner: str, body: SkillPreview) -> dict[str
         )
 
 
+def _result(
+    asset: dict, operation: UUID, assigned: Assignment | None
+) -> dict[str, Any]:
+    return public_asset(asset) | dict(
+        operation_id=str(operation),
+        classification=assigned.model_dump(mode="json") if assigned else None,
+    )
+
+
 async def receipt(
     svc: Capabilities, owner: str, operation_id: UUID, confirmation: str | None = None
 ) -> dict[str, Any] | None:
@@ -172,9 +184,13 @@ async def receipt(
     if saved:
         if confirmation is not None and confirmation != saved["confirmation_digest"]:
             raise IdempotencyConflict("Review the original Skill import")
-        return public_asset(
-            await svc.repo.capability_asset(owner, str(saved["asset_id"]))
+        asset = await svc.repo.capability_asset(owner, str(saved["asset_id"]))
+        assigned = (
+            Assignment.model_validate({k: saved[k] for k in Assignment.model_fields})
+            if saved["operation"]
+            else None
         )
+        return _result(asset, operation_id, assigned)
     if confirmation is None:
         raise NotFound("Skill import receipt not found")
     return None
@@ -276,6 +292,7 @@ async def install(
     body: SkillConfirmation,
     *,
     handoff: UUID | None = None,
+    replica: Replica | None = None,
 ) -> dict[str, Any]:
     proof = digest(
         dict(
@@ -309,6 +326,10 @@ async def install(
         previous = await receipt(svc, owner, body.operation_id, proof)
         if previous:
             return previous
+        if body.classification and await svc.repo.resource_specialty_receipt(
+            owner, body.operation_id, proof
+        ):
+            raise IdempotencyConflict("Review the original classification")
         if await svc.repo.skill_decision(owner, body.operation_id):
             raise IdempotencyConflict("Review the original Skill decision")
         if _active_preview(current)["preview"] != data:
@@ -330,7 +351,7 @@ async def install(
                     raise StaleStateVersion("Review the new version before switching")
         existing = versions.identical_version(rows, fields, label)
         if existing:
-            asset = await svc.repo.capability_asset(owner, existing["id"])
+            asset = await svc.repo.capability_asset(owner, existing["id"], lock=True)
         else:
             asset = await svc.repo.capability_insert(
                 dict(
@@ -361,6 +382,25 @@ async def install(
                 proof,
                 item["comparison"]["switch"],
             )
+        assigned = None
+        if body.classification:
+            asset_id = UUID(str(asset["id"]))
+            units = await resource_catalog.source_units(svc, owner, "skill", asset_id)
+            unit = units.get(asset["revision"], {}).get("skill")
+            if not unit:
+                raise StaleStateVersion("Check the active Skill version")
+            saved = await resource_catalog.initial_choice(
+                svc,
+                owner,
+                unit,
+                "skill",
+                asset_id,
+                body.operation_id,
+                body.classification,
+                proof,
+                replica,
+            )
+            assigned = saved.classification
         await svc.repo.finish_skill_import(
             owner, preview_id, body.operation_id, proof, asset["id"]
         )
@@ -368,4 +408,4 @@ async def install(
             if asset["status"] != "active":
                 raise StaleStateVersion("Review the disabled Skill before choosing it")
             await svc.repo.advance_handoff(owner, handoff, "open", "completed", asset)
-        return public_asset(asset)
+        return _result(asset, body.operation_id, assigned)

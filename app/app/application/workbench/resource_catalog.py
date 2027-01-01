@@ -21,6 +21,7 @@ from app.domain.workbench.resource_catalog import (
     LicensedEntry,
     PersonalResourcePage,
     Resource,
+    ResourceAffiliation,
     ResourceEdit,
     ResourceRows,
     ResourceSearch,
@@ -255,34 +256,72 @@ async def classify(
         unit = await _authorized(svc, owner, body.target)
         if original:
             return original
-        if (
-            unit.classification.revision if unit.classification else 0
-        ) != body.expected_revision:
-            raise StaleStateVersion("Check the latest classification")
-        catalog = await current_catalog(client)
-        if catalog.revision != body.classification_revision:
-            raise StaleStateVersion("Check the current classification")
-        try:
-            groups = catalog.group(
-                Selection(
-                    revision=body.classification_revision,
-                    service_industries=body.service_industries,
-                    specialties=body.specialties,
-                )
+        return await _save_choice(svc, owner, unit, body, proof, client)
+
+
+async def initial_choice(
+    svc: Capabilities,
+    owner: str,
+    unit: Unit,
+    kind: Kind,
+    asset_id: UUID,
+    operation: UUID,
+    choice: ResourceAffiliation,
+    proof: str,
+    client: Replica | None,
+) -> SpecialtyReceipt:
+    """Use the locked version and transaction of the originating registration."""
+    body = ResourceEdit(
+        **choice.model_dump(),
+        expected_revision=0,
+        operation=operation,
+        target=ResourceTarget(
+            kind=kind,
+            asset_id=asset_id,
+            revision=unit.revision,
+            entry=unit.entry,
+            definition=unit.definition,
+        ),
+    )
+    return await _save_choice(svc, owner, unit, body, proof, client)
+
+
+async def _save_choice(
+    svc: Capabilities,
+    owner: str,
+    unit: Unit,
+    body: ResourceEdit,
+    proof: str,
+    client: Replica | None,
+) -> SpecialtyReceipt:
+    if (
+        unit.classification.revision if unit.classification else 0
+    ) != body.expected_revision:
+        raise StaleStateVersion("Check the latest classification")
+    catalog = await current_catalog(client)
+    if catalog.revision != body.classification_revision:
+        raise StaleStateVersion("Check the current classification")
+    try:
+        groups = catalog.group(
+            Selection(
+                revision=body.classification_revision,
+                service_industries=body.service_industries,
+                specialties=body.specialties,
             )
-        except ValueError as exc:
-            raise WorkbenchError("Check service industry and specialty") from exc
-        prior = unit.classification
-        if (not prior and not groups) or (
-            prior
-            and prior.classification_revision == catalog.revision
-            and {k: set(v) for k, v in prior.affiliations.items()}
-            == {k: set(v) for k, v in groups.items()}
-        ):
-            raise StaleStateVersion("This classification is already current")
-        return await svc.repo.save_resource_specialty(
-            owner, body, proof, groups, affiliation_paths(catalog, groups)
         )
+    except ValueError as exc:
+        raise WorkbenchError("Check service industry and specialty") from exc
+    prior = unit.classification
+    if (not prior and not groups) or (
+        prior
+        and prior.classification_revision == catalog.revision
+        and {k: set(v) for k, v in prior.affiliations.items()}
+        == {k: set(v) for k, v in groups.items()}
+    ):
+        raise StaleStateVersion("This classification is already current")
+    return await svc.repo.save_resource_specialty(
+        owner, body, proof, groups, affiliation_paths(catalog, groups)
+    )
 
 
 async def receipt(svc: Capabilities, owner: str, operation: UUID) -> SpecialtyReceipt:

@@ -1,3 +1,6 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -6,6 +9,16 @@ from skill_import_fixture import BASE, decide_example
 from sqlalchemy import text
 from test_capabilities_db import OTHER, OWNER, service
 from test_capability_routes_db import application
+from test_resource_specialties_db import (
+    BANK,
+    FUND,
+    LOAN,
+    OPTIONS,
+    SEARCH,
+    STUDY,
+    correction,
+    released,
+)
 from test_skill_installation import COMMIT, CONTENT, archive
 from test_skill_package import archive as zip_package
 from test_workbench_ledger_db import db as db
@@ -15,6 +28,7 @@ from app.application.workbench import skill_imports
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.skill_installation import SkillConfirmation, SkillPreview
+from app.infrastructure.external.classification_sync import classification_client
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -245,6 +259,25 @@ async def test_repository_scope_search_change_and_disabled_reimport(db):
         await skill_imports.preview(svc, OWNER, again)
         same = await skill_imports.install(svc, OWNER, again.preview_id, decision(item))
         assert same["id"] == asset["id"] and same["status"] == "disabled"
+        denied = source.model_copy(update={"preview_id": uuid4()})
+        await skill_imports.preview(svc, OWNER, denied)
+        with pytest.raises(StaleStateVersion):
+            await skill_imports.install(
+                svc,
+                OWNER,
+                denied.preview_id,
+                decision(
+                    item,
+                    classification=dict(
+                        classification_revision=3,
+                        service_industries=[BANK],
+                        specialties=[LOAN],
+                    ),
+                ),
+            )
+        assert not await s.scalar(
+            text("SELECT count(*) FROM workbench_resource_specialties")
+        )
         assert len(await svc.repo.capability_assets(OWNER)) == 1
 
 
@@ -443,3 +476,84 @@ async def test_migration_keeps_original_account_scope_and_fails_closed_on_missin
         assert [c["connection_id"] for c in need["candidates"]] == [first]
         await session.run_sync(run, "downgrade")
         assert (await read())["dependencies"] == original
+
+
+async def test_skill_preview_classifies_only_on_install_and_keeps_the_original_receipt(
+    db,
+):
+    await seed(db)
+    app = application(db, None)
+    replica = SimpleNamespace(refresh=AsyncMock(return_value=released()))
+    app.dependency_overrides[classification_client] = lambda: replica
+    async with AsyncClient(
+        transport=ASGITransport(app), base_url="http://testserver"
+    ) as http:
+        source = request("written", content="分类核对，核对许可范围内的申请。")
+        preview = await http.post(BASE, json=source.model_dump(mode="json"))
+        [item] = preview.json()["candidates"]
+        endpoint = f"{BASE}/{source.preview_id}/confirm"
+        body = decision(
+            item, "written", name="分类核对", description="核对申请", version="1"
+        ).model_dump(mode="json")
+        choice = dict(
+            classification_revision=3, service_industries=[BANK], specialties=[LOAN]
+        )
+        order = dict(body, classification=choice)
+        for patch, status in (
+            (dict(classification_revision=2), 409),
+            (dict(specialties=[STUDY]), 400),
+            (dict(entry="program"), 422),
+            (dict(industry=BANK), 422),
+            (dict(service_industries=[], specialties=[]), 409),
+        ):
+            invalid = dict(order, classification={**choice, **patch})
+            assert (await http.post(endpoint, json=invalid)).status_code == status
+        async with db() as s:
+            for table in (
+                "workbench_capability_assets",
+                "workbench_resource_specialties",
+                "workbench_calls",
+            ):
+                assert not await s.scalar(text(f"SELECT count(*) FROM {table}"))
+        saved, again = await asyncio.gather(
+            http.post(endpoint, json=order), http.post(endpoint, json=order)
+        )
+        assert saved.status_code == 201, saved.text
+        original = saved.json()
+        assert original["operation_id"] == body["operation_id"]
+        assert "classification" not in original["detail"]
+        assigned = original["classification"]
+        assert assigned["operation"] == body["operation_id"]
+        assert assigned["affiliations"] == {BANK: [LOAN]}
+        assert (
+            await http.get(BASE + "/results/" + body["operation_id"])
+        ).json() == original
+        assert again.status_code == 201 and again.json() == original
+        [row] = (await http.post(SEARCH, json=dict(view="units", kind="skill"))).json()[
+            "items"
+        ]
+        assert row["unit"]["classification"] == assigned
+        later = correction(row, [FUND], [STUDY], revision=1)
+        assert (await http.post(OPTIONS, json=later)).status_code == 200
+        assert (
+            await http.get(BASE + "/results/" + body["operation_id"])
+        ).json() == original
+        conflict = {**later, "operation": body["operation_id"]}
+        assert (await http.post(OPTIONS, json=conflict)).status_code == 409
+        assert (await http.post(endpoint, json=order)).json() == original
+        assert (await http.post(endpoint, json=body)).status_code == 409
+        async with db() as s:
+            svc = service(WorkbenchRepository(s))
+            with pytest.raises(NotFound):
+                await skill_imports.receipt(svc, OTHER, body["operation_id"])
+            assert (
+                await s.scalar(
+                    text("SELECT count(*) FROM workbench_resource_specialties")
+                )
+                == 2
+            )
+            assert (
+                await s.scalar(text("SELECT count(*) FROM workbench_capability_assets"))
+                == 1
+            )
+            assert not await s.scalar(text("SELECT count(*) FROM workbench_calls"))

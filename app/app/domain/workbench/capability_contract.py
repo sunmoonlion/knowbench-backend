@@ -31,7 +31,7 @@ from app.domain.workbench.method_capabilities import (
 from app.domain.workbench.operation_labels import Label
 from app.domain.workbench.platform_skills import PlatformOffer, PlatformPin
 from app.domain.workbench.program_drafts import ProgramSource
-from app.domain.workbench.resource_catalog import Unit
+from app.domain.workbench.resource_catalog import Assignment, Unit
 from app.domain.workbench.resource_delegation import (
     DelegationOption,
     ResourceAuthorityRef,
@@ -115,6 +115,11 @@ class Asset(Strict):
     detail: ConnectionDetail | SkillDetail
     created_at: datetime
     updated_at: datetime
+
+
+class SkillImportResult(Asset):
+    operation_id: UUID
+    classification: Assignment | None
 
 
 class AccountLink(Strict):

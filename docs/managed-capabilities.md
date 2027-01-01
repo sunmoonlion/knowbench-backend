@@ -412,6 +412,7 @@ private deployment configuration after approving the amount and period.
 | 来源与具体能力两种视图 POST `resources/search` | `view` 为 `sources` 或 `units`，按 `classification` 中的同版分组筛选。按权核到单项后再汇总。分别返回来源数、总能力数和其中的完整 Skill 数。续页须带原列表修订 |
 | 筛选、编辑 GET `resources/specialties` | 同一份 `SpecialtyVocabulary` 只投影发布修订、行业、专业及路径关系。选择和校验源由 KnowBase 维护 |
 | 连接、已安装 Skill 及程序版本详情 GET `installations/{kind}`、`sources/{source_id}` | `units` 以该版获准的操作名、`skill` 或程序入口键索引。无可见项时为空对象。单项带版本、定义摘要、用途和可空归属。平台版仅显示获准的入口 |
+| Skill 预览、确认和查回 POST `skill-imports/{preview_id}/confirm`，GET `skill-imports/results/{operation_id}` | 可选 `classification` 只收词表修订、服务行业和专业。本人核对后随安装提交，绑定整份 Skill 及其版本。预览和取消无归属写入。留空不改旧版。归属已有记录时从已装版本详情另办。返回 `SkillImportResult`，含原操作号及该次选择的归属回执或空值，按本人、操作号、完整确认摘要及资产核对，不以当前归属替代原单。结果未明只查原号 |
 | 本人调整 POST `resources/specialties`，中断查回 GET `resources/specialties/{operation}` | 以原操作号、资源、单项、版本、定义摘要、预期归属修订和词表修订核对。查回重新核可见性。原归属保留决定时的路径，筛选和调整均不授予执行权 |
 
 审阅时先看字段增减、必填项和默认值，再按下方的请求或响应去核对调用方。嵌套字段会列出变更前后的相关接口，删除接口时仍能查到原引用。此文件用于开发核对，HTTP 请求、响应仍按各自的业务模型传输。
