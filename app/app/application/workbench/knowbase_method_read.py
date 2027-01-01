@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
 
-
 import hashlib
 from datetime import UTC, datetime
-from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+from pydantic import ValidationError
 
 from app.domain.workbench.capabilities import CapabilityError, CapabilityOutcomeUnknown
 from app.domain.workbench.formal_execution import expanded_plan
+from app.domain.workbench.material_uses import MethodPreview, MethodRead, MethodReceipt
 
 TOOL = "read_method_input"
 
@@ -100,8 +99,7 @@ def verify_material(content, binding):
 
 async def pending_read(
     svc: Capabilities, owner: str, call_id: UUID, *, for_consent: bool = False
-) -> dict[str, Any]:
-
+) -> MethodPreview:
     async with svc.repo.transaction(independent=True):
         call = await svc.repo.capability_call(owner, str(call_id))
     grants = (
@@ -131,58 +129,44 @@ async def pending_read(
         expiry = min(
             [interaction["expires_at"], *(s.expires_at for s in context.scopes or ())]
         )
-        return {
-            "expires_at": expiry,
-            "caller": "model"
-            if call["detail"]["execution_kind"] == "formal_probe"
-            else "host",
-            "subject_digest": call["digest"],
-            **(
-                {"material_sha256": context.intent["material_sha256"]}
-                if "material_sha256" in context.intent
-                else {}
-            ),
-            "read": context.knowbase_read,
-        }
+        try:
+            return MethodPreview(
+                expires_at=expiry,
+                caller="model"
+                if call["detail"]["execution_kind"] == "formal_probe"
+                else "host",
+                subject_digest=call["digest"],
+                read=MethodRead.model_validate(context.knowbase_read),
+                material_sha256=context.intent.get("material_sha256"),
+            )
+        except ValidationError as exc:
+            raise CapabilityError("Invalid pending material read") from exc
 
 
-class _MethodReceipt(BaseModel):
-    grant_id: UUID
-    revision: int = Field(strict=True, ge=1)
-    method_call_id: UUID
-    read: dict
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    expires_at: AwareDatetime
-    state: Literal["active", "revoked", "expired"]
-    revoked_at: AwareDatetime | None
-    withdrawal_id: UUID | None
-    preview_id: UUID
-    in_flight: int = Field(strict=True, ge=0)
-    released: int = Field(strict=True, ge=0)
-
-
-def parse_receipt(result):
+def parse_receipt(result: object) -> MethodReceipt:
     """Check the original operation even on a successful HTTP response."""
     try:
-        return _MethodReceipt.model_validate(result)
+        return MethodReceipt.model_validate(result)
     except ValidationError as exc:
         raise CapabilityOutcomeUnknown("KnowBase consent receipt unavailable") from exc
 
 
-def verified_receipt(result, pending, *, sha256=None, expiry=None):
+def verified_receipt(
+    result: object,
+    pending: MethodPreview,
+    *,
+    sha256: str | None = None,
+    expiry: datetime | None = None,
+) -> MethodReceipt:
     receipt = parse_receipt(result)
-    expected = sha256 or pending.get("material_sha256")
+    expected = sha256 or pending.material_sha256
     if (
-        receipt.read != pending["read"]
-        or receipt.withdrawal_id is not None
-        and receipt.state != "revoked"
-        or str(receipt.method_call_id) != pending["read"]["path"][-1]["call_id"]
+        receipt.read != pending.read
         or expected is not None
         and receipt.sha256 != expected
-        or receipt.expires_at > (expiry or pending["expires_at"])
-        or (receipt.state == "revoked") != (receipt.revoked_at is not None)
+        or receipt.expires_at > (expiry or pending.expires_at)
         or expiry is not None
         and (receipt.state != "active" or receipt.expires_at <= datetime.now(UTC))
     ):
         raise CapabilityOutcomeUnknown("KnowBase consent does not match this request")
-    return receipt.model_dump(mode="json")
+    return receipt

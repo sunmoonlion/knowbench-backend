@@ -1490,6 +1490,17 @@ class WorkbenchStore(
         ...
 
     # ---------- 委托钉住的数据（SDD 0043）----------
+    async def signed_material_task(
+        self,
+        owner: str,
+        reference: str,
+        grant_id: str,
+        material_id: str,
+        version_no: int,
+    ) -> str | None: ...
+
+    async def material_session(self, owner: str, reference: str) -> str | None: ...
+
     async def pin_task_data(
         self, task_id: str, items: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:

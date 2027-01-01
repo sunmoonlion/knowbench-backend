@@ -20,6 +20,7 @@ from app.application.errors.exceptions import ServiceUnavailableError
 from app.application.ports.expert_materials import FilingRefused
 from app.application.workbench.reading_drafts import ReadingReference
 from app.domain.classification import IndustryPin
+from app.domain.workbench.material_uses import MaterialWithdrawal
 from app.domain.workbench.ordinary_expert import MaterialPin
 from app.infrastructure.external.classification_sync import classification_client
 from app.infrastructure.external.knowbase_client import (
@@ -415,7 +416,26 @@ class KnowbaseDataV2(KnowbaseClient):
     def function_configured(self) -> bool:
         return bool(self._environ.get("KNOWBASE_INTERNAL_URL", "").strip())
 
-    async def method_receipt(self, token, method_call_id):
+    async def use_item(
+        self,
+        token: str,
+        grant_id: UUID,
+        material_id: UUID,
+        version_no: int,
+        decision: MaterialWithdrawal | None = None,
+    ) -> object:
+        path = (
+            f"/run-grants/{grant_id}/materials/{material_id}/versions/{version_no}/use"
+        )
+        if decision is None:
+            _, body, _ = await self._send("GET", path, token)
+        else:
+            _, body, _ = await self._send(
+                "POST", path + "/withdraw", token, json=decision.model_dump(mode="json")
+            )
+        return body
+
+    async def method_receipt(self, token: str, method_call_id: str) -> object | None:
         _, body, _ = await self._send(
             "GET", "/method-read-consents/" + _segment(method_call_id), token
         )
@@ -434,7 +454,13 @@ class KnowbaseDataV2(KnowbaseClient):
         )
         return receipt
 
-    async def revoke_method_read(self, token, grant_id, method_call_id, withdrawal):
+    async def revoke_method_read(
+        self,
+        token: str,
+        grant_id: str,
+        method_call_id: str,
+        withdrawal: dict[str, str | int],
+    ) -> object:
         _, receipt, _ = await self._send(
             "POST",
             f"/run-grants/{_segment(grant_id)}/method-read-consents/{_segment(method_call_id)}/withdraw",

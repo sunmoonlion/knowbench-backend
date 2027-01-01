@@ -45,6 +45,50 @@ _RELEASE_DUE = f"""
 class SupplyHandovers:
     session: AsyncSession
 
+    async def signed_material_task(
+        self,
+        owner: str,
+        reference: str,
+        grant_id: str,
+        material_id: str,
+        version_no: int,
+    ) -> str | None:
+        rows = await self.session.scalars(
+            text(f"""
+            SELECT DISTINCT t.id FROM workbench_task_resolution r
+              JOIN workbench_task_data d ON d.task_id=r.task_id
+              JOIN workbench_tasks t ON t.id=r.task_id
+              JOIN workbench_sessions s ON s.id=t.session_id
+            WHERE t.owner_actor_id=:owner AND s.owner_actor_id=:owner
+              AND r.grant_ref=:ref AND d.grant_id=:grant
+              AND d.source='knowbase' AND d.grant_kind='delegation'
+              AND d.item_id=:item AND d.version_no=:version
+              AND NOT {hidden_task("t")} AND NOT {hidden_session("s")}
+            LIMIT 2
+        """),
+            dict(
+                owner=owner,
+                ref=reference,
+                grant=grant_id,
+                item=material_id,
+                version=version_no,
+            ),
+        )
+        exact = rows.all()
+        return str(exact[0]) if len(exact) == 1 else None
+
+    async def material_session(self, owner: str, reference: str) -> str | None:
+        rows = await self.session.scalars(
+            text(f"""
+            SELECT s.id FROM workbench_sessions s
+            WHERE s.owner_actor_id=:owner AND s.knowbase_session_id=:ref
+              AND NOT {hidden_session("s")} LIMIT 2
+        """),
+            dict(owner=owner, ref=reference),
+        )
+        exact = rows.all()
+        return str(exact[0]) if len(exact) == 1 else None
+
     async def pin_task_data(
         self, task_id: str, items: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:

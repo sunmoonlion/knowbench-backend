@@ -62,7 +62,6 @@ from app.application.workbench.resource_permissions import (
 )
 from app.application.workbench.turn_inventory import declarations
 from app.application.workbench.turn_search import search
-from app.bootstrap.workbench import knowbase_v2
 from app.domain.security import Principal
 from app.domain.specialty_display import SpecialtyVocabulary, vocabulary
 from app.domain.workbench.capabilities import (
@@ -103,6 +102,7 @@ from app.domain.workbench.formal_method_calls import (
     FormalMethodInvocations,
 )
 from app.domain.workbench.formal_method_generated import MethodRef
+from app.domain.workbench.material_uses import MethodPreview, MethodReceipt
 from app.domain.workbench.mcp_refresh import (
     MAX_LISTING_TOOLS,
     RefreshPage,
@@ -186,6 +186,7 @@ from app.interfaces.endpoints.capability_dependencies import (
 from app.interfaces.endpoints.conversation_program_routes import (
     router as program_choice_router,
 )
+from app.interfaces.endpoints.material_use_routes import router as material_use_router
 from app.interfaces.endpoints.program_reference_routes import router as reference_router
 from app.interfaces.endpoints.program_routes import router as program_router
 from app.interfaces.endpoints.skill_import_routes import router as skill_import_router
@@ -211,6 +212,7 @@ def formal_service(svc: Capabilities = Depends(service)) -> FormalMethodCalls:
     return FormalMethodCalls(svc)
 
 
+router.include_router(material_use_router)
 router.include_router(program_router)
 router.include_router(reference_router)
 router.include_router(program_choice_router)
@@ -1322,7 +1324,7 @@ async def preview_knowbase_read(
     user: Principal = Depends(get_web_current_user),
     user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
     svc: Capabilities = Depends(method_read_service),
-):
+) -> MethodPreview:
     from app.application.errors.exceptions import AppException
     from app.application.workbench.knowbase_method_read import (
         pending_read,
@@ -1334,12 +1336,11 @@ async def preview_knowbase_read(
         if svc.data_function is None:
             raise CapabilityError("KnowBase function execution is unavailable")
         pending = await pending_read(svc, _actor(user), call_id)
-        leaf = pending["read"]["path"][-1]["call_id"]
+        leaf = str(pending.read.path[-1].call_id)
         result = await svc.data_function.client.method_receipt(await user_token(), leaf)
-        return {
-            **pending,
-            "receipt": None if result is None else verified_receipt(result, pending),
-        }
+        if result is None:
+            return pending
+        return pending.model_copy(update={"receipt": verified_receipt(result, pending)})
     except KnowbaseRefused as exc:
         raise AppException(
             status_code=exc.status,
@@ -1357,7 +1358,7 @@ async def approve_knowbase_read(
     user: Principal = Depends(get_web_current_user),
     user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
     svc: Capabilities = Depends(method_read_service),
-):
+) -> MethodReceipt:
     from app.application.workbench.knowbase_method_read import (
         pending_read,
         verified_receipt,
@@ -1368,16 +1369,19 @@ async def approve_knowbase_read(
         if svc.data_function is None:
             raise CapabilityError("KnowBase function execution is unavailable")
         request = await pending_read(svc, _actor(user), call_id, for_consent=True)
-        if request["subject_digest"] != body.subject_digest:
+        if request.subject_digest != body.subject_digest:
             raise Forbidden("Consent does not match the displayed method read")
         expiry = body.expires_at
-        if not datetime.now(UTC) < expiry <= request["expires_at"]:
+        if not datetime.now(UTC) < expiry <= request.expires_at:
             raise Forbidden("Consent expiry exceeds the pending read window")
-        expected = request.get("material_sha256")
+        expected = request.material_sha256
         if expected is not None and body.sha256 != expected:
             raise Forbidden("Consent must use the confirmed material digest")
         result = await svc.data_function.client.approve_method_read(
-            await user_token(), request["read"], body.sha256, expiry
+            await user_token(),
+            request.read.model_dump(mode="json"),
+            body.sha256,
+            expiry,
         )
         return verified_receipt(result, request, sha256=body.sha256, expiry=expiry)
     except KnowbaseRefused as exc:
@@ -1390,55 +1394,6 @@ async def approve_knowbase_read(
         ) from exc
     except WorkbenchError as exc:
         raise _http(exc) from exc
-
-
-class MethodWithdrawal(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    operation_id: UUID
-    revision: int = Field(ge=1, strict=True)
-    preview_id: UUID
-
-
-@router.post("/workbench/knowbase-method-reads/{grant_id}/{method_call_id}/withdraw")
-async def revoke_knowbase_read(
-    grant_id: UUID,
-    method_call_id: UUID,
-    body: MethodWithdrawal,
-    user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
-    client=Depends(knowbase_v2),
-):
-    from app.application.errors.exceptions import AppException
-    from app.infrastructure.external.knowbase_client import KnowbaseRefused
-
-    try:
-        from app.application.workbench.knowbase_method_read import parse_receipt
-
-        result = await client.revoke_method_read(
-            await user_token(),
-            str(grant_id),
-            str(method_call_id),
-            body.model_dump(mode="json"),
-        )
-        receipt = parse_receipt(result)
-        if (
-            receipt.grant_id != grant_id
-            or receipt.method_call_id != method_call_id
-            or receipt.revision != body.revision
-            or receipt.preview_id != body.preview_id
-            or receipt.withdrawal_id != body.operation_id
-            or receipt.state != "revoked"
-            or receipt.revoked_at is None
-        ):
-            raise CapabilityError("Verify the original withdrawal receipt")
-        return receipt.model_dump(mode="json")
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-    except KnowbaseRefused as exc:
-        raise AppException(
-            status_code=exc.status,
-            code=exc.code,
-            msg="KnowBase refused to revoke the method consent",
-        ) from exc
 
 
 # The same approval card is opened from the original action or the owner's

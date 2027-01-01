@@ -386,7 +386,9 @@ async def run_host_tree(db, ctx, peer):
         call_id = UUID(action["call_id"])
         async with db() as session:
             svc = factory(WorkbenchRepository(session))
-            projection = await pending_read(svc, OWNER, call_id)
+            projection = (await pending_read(svc, OWNER, call_id)).model_dump(
+                mode="json"
+            )
             path = projection["read"]["path"]
             assert projection["caller"] == "host"
             assert len(path) == depth and len({n["call_id"] for n in path}) == depth
@@ -448,7 +450,7 @@ async def check_two_readers(db, ctx):
             shown = await pending_read(svc, OWNER, call_id)
             consent = pinned_approval(action["subject_digest"])
             late = consent.model_copy(
-                update={"expires_at": shown["expires_at"] + timedelta(seconds=1)}
+                update={"expires_at": shown.expires_at + timedelta(seconds=1)}
             )
             with pytest.raises(AppException) as refused:
                 await approve_knowbase_read(
@@ -461,9 +463,9 @@ async def check_two_readers(db, ctx):
                 )
             )
         await approve(db, expr.request, expr.factory, pending)
-    assert receipts[0]["grant_id"] == receipts[1]["grant_id"]
-    assert receipts[0]["method_call_id"] != receipts[1]["method_call_id"]
-    assert receipts[0]["expires_at"] == receipts[1]["expires_at"]
+    assert receipts[0].grant_id == receipts[1].grant_id
+    assert receipts[0].method_call_id != receipts[1].method_call_id
+    assert receipts[0].expires_at == receipts[1].expires_at
     assert (await advance(db, expr))["status"] == "passed"
 
 
@@ -490,9 +492,7 @@ async def run_host_denial(db, ctx, peer, mode):
     async with db() as session:
         svc = ctx.factory(WorkbenchRepository(session))
         shown = await pending_read(svc, OWNER, call_id)
-        assert (
-            shown["caller"] == "host" and shown["read"]["purpose"] == "verify a report"
-        )
+        assert shown.caller == "host" and shown.read.purpose == "verify a report"
         if mode == "revoked":
             consent = await approve_knowbase_read(
                 call_id,
@@ -503,9 +503,9 @@ async def run_host_denial(db, ctx, peer, mode):
             )
             await peer.revoke_method_read(
                 "owner-token",
-                consent["grant_id"],
-                consent["method_call_id"],
-                withdrawal(consent),
+                str(consent.grant_id),
+                str(consent.method_call_id),
+                withdrawal(consent.model_dump(mode="json")),
             )
     await approve(db, case.request, case.factory, pending)
     result = await advance(db, case)
@@ -527,10 +527,8 @@ async def run_model_read(db, ctx, sandbox, peer, mode):
     from httpx import ASGITransport, AsyncClient
     from test_capabilities_db import approval
 
-    from app.interfaces.endpoints.capability_routes import (
-        get_web_knowbase_token_provider,
-        knowbase_v2,
-    )
+    from app.bootstrap.workbench import knowbase_v2
+    from app.interfaces.http.middleware.auth import get_web_knowbase_token_provider
 
     doc = ctx.request.model_dump(mode="json", by_alias=True)
     doc.update(request_id=str(uuid4()), run_id=str(uuid4()), method_id=str(uuid4()))
@@ -666,7 +664,7 @@ async def test_paused_read_stays_visible_but_cannot_issue_a_grant(db, reader_pee
     cid = UUID(action["call_id"])
     async with db() as s:
         initial = await pending_read(ctx.factory(WorkbenchRepository(s)), OWNER, cid)
-    tid = initial["read"]["task_id"]
+    tid = str(initial.read.task_id)
     await apply(db, tid, await request(db, tid, "pause"))
     async with db() as s:
         svc = ctx.factory(WorkbenchRepository(s))
