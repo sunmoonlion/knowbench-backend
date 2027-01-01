@@ -5,6 +5,7 @@ from formal_plan_support import advance, setup_plan
 from httpx import ASGITransport, AsyncClient
 from selection_fixture import selected_proofs
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 from test_capabilities_db import OTHER, OWNER, approval, service
 from test_formal_execution_db import approve
 from test_formal_method_use_routes_db import application
@@ -18,6 +19,7 @@ from app.application.workbench.resource_history import detail, history
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.capabilities import SelectionPut, tool_key
 from app.domain.workbench.errors import Forbidden, NotFound
+from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.resource_history import UsageFilters
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -51,7 +53,17 @@ async def test_installed_send_and_expert_leaf_share_source_and_require_separate_
         page = await http.post(url, json={})
         assert page.status_code == 200 and "no-store" in page.headers["cache-control"]
         body = page.json()
-        assert set(body) == {"items", "revision", "total", "checked_at"}
+        assert set(body) == {
+            "items",
+            "revision",
+            "total",
+            "checked_at",
+            "source_count",
+            "unit_count",
+            "skill_count",
+        }
+        assert body["source_count"] == body["total"] == len(body["items"])
+        assert body["unit_count"] >= 1 and body["skill_count"] == 0
         assert str(ref.method_id) not in page.text and "inputSchema" not in page.text
         assert {"data", "materials", ctx.asset["id"]} <= {
             r["id"] for r in body["items"]
@@ -350,33 +362,45 @@ async def test_link_writes_report_and_work_session_delivers_approved_content(
         assert not (await history(repo, OTHER, UsageFilters.model_validate({}))).items
 
 
+class PlanningMarket:
+    def __init__(self, session: AsyncSession, *refs: MethodRef) -> None:
+        self.session = session
+        self.allowed = set(refs)
+        self.checks: list[tuple[str, int, int]] = []
+
+    async def planning_window(
+        self, subject: str, offset: int, limit: int
+    ) -> tuple[list[MethodRef], bool]:
+        assert not self.session.in_transaction() and subject == "author"
+        self.checks.append((subject, offset, limit))
+        return list(self.allowed)[offset : offset + limit], False
+
+    async def planning_formal_refs(
+        self, subject: str, references: list[dict[str, str | int]]
+    ) -> set[MethodRef]:
+        assert not self.session.in_transaction() and subject == "author"
+        return self.allowed.intersection(
+            MethodRef.model_validate(r) for r in references
+        )
+
+    async def eligible_formal_refs(
+        self, subject: str, references: list[dict[str, str | int]]
+    ) -> set[MethodRef]:
+        raise AssertionError("Planning must not claim execution rights")
+
+
 async def test_registry_scenes_share_versions_but_not_grants(db):
     from uuid import uuid4
 
     from app.application.workbench.formal_methods import FormalMethods
     from app.domain.workbench.capabilities import CapabilityError
-    from app.domain.workbench.formal_method_generated import MethodRef
     from app.domain.workbench.registry_sources import SourceDraft
 
     ctx = await setup_plan(db)
     ref = ctx.leaf.reference
 
-    class Market:
-        permitted = set()
-
-        async def planning_window(self, subject, offset, limit):
-            assert not session.in_transaction() and subject == "author"
-            return list(self.permitted)[offset : offset + limit], False
-
-        async def planning_formal_refs(self, subject, references):
-            assert not session.in_transaction()
-            assert subject == "author"
-            return self.permitted.intersection(
-                MethodRef.model_validate(r) for r in references
-            )
-
-    market = Market()
     async with db() as session:
+        market = PlanningMarket(session)
         repo = WorkbenchRepository(session)
         methods = FormalMethods(repo, market=market)
         async with repo.transaction():
@@ -428,16 +452,16 @@ async def test_registry_scenes_share_versions_but_not_grants(db):
         registered = await methods.registry.author_versions("author", 30, 0)
         assert ref.model_dump(mode="json") in refs(registered)
         assert not (await methods.registry.planning_versions(OWNER, 30, 0))["items"]
-        market.permitted = {ref}
+        market.allowed = {ref}
         assert refs(
             (await methods.registry.planning_versions(OWNER, 30, 0))["items"]
         ) == [ref.model_dump(mode="json")]
         assert not await methods.registry.author_versions("other", 30, 0)
-        market.permitted.clear()
+        market.allowed.clear()
         assert not (await methods.registry.planning_versions(OWNER, 30, 0))["items"]
         # A stale snapshot and even a positive market answer cannot substitute
         # for the exact live registration.
-        market.permitted = {ref}
+        market.allowed = {ref}
         async with repo.transaction():
             await session.execute(
                 text(
@@ -467,7 +491,6 @@ async def test_question_and_declaration_search_use_qualified_versions_and_pinned
     from app.domain.workbench.formal_method_execution_generated import (
         FormalMethodExecutionRequest,
     )
-    from app.domain.workbench.formal_method_generated import MethodRef
     from app.domain.workbench.method_search import PlanningQuery
 
     ctx = await setup_plan(db, expert_purpose="核对本期报表并汇总差异")
@@ -508,22 +531,8 @@ async def test_question_and_declaration_search_use_qualified_versions_and_pinned
     v2 = newer.reference
     assert v2.digest != v1.digest
 
-    class Market:
-        allowed = set([v2])
-        checks = []
-
-        async def planning_window(self, subject, offset, limit):
-            assert not session.in_transaction() and subject == "author"
-            self.checks.append((subject, offset, limit))
-            return list(self.allowed)[offset : offset + limit], False
-
-        async def planning_formal_refs(self, subject, refs):
-            assert not session.in_transaction()
-            assert subject == "author"
-            return self.allowed.intersection(MethodRef.model_validate(r) for r in refs)
-
-    market = Market()
     async with db() as session:
+        market = PlanningMarket(session, v2)
         methods = ctx.factory(WorkbenchRepository(session)).formal_sources
         await methods.register(newer, caller="knowlab")
         methods.market = market
@@ -660,7 +669,6 @@ async def test_ranked_pages_count_only_qualified_hits_and_skip_stale_grants():
     from uuid import UUID
 
     from app.application.workbench.registry_catalog import SceneRegistry
-    from app.domain.workbench.formal_method_generated import MethodRef
     from app.domain.workbench.method_search import PlanningQuery
 
     rows = [

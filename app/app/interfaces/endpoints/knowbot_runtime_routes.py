@@ -11,12 +11,13 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.classification_replica import Replica
 from app.application.errors.exceptions import AppException
 from app.application.workbench.formal_methods import FormalMethods
 from app.application.workbench.formal_test_runs import FormalExecutions
@@ -47,6 +48,7 @@ from app.domain.workbench.formal_method_generated import MethodRef, Strict
 from app.domain.workbench.incubations import INCUBATION_ID, IncubationRequest
 from app.domain.workbench.method_capabilities import SampleQuery
 from app.domain.workbench.method_search import DirectoryBrowse, IncubationQuery
+from app.domain.workbench.resource_catalog import ResourceCriteria
 from app.domain.workbench.review_routes import (
     ReviewRoutePreview,
     ReviewRouteQuery,
@@ -60,6 +62,7 @@ from app.domain.workbench.test_runs import (
     RunRequest,
     TrialPermissionDecision,
 )
+from app.infrastructure.external.classification_sync import classification_client
 from app.infrastructure.external.model_rates import model_prices
 from app.infrastructure.security.relation_auth import (
     ServiceCaller,
@@ -423,10 +426,20 @@ async def planning_capabilities(
     return _out(capabilities(find_expert_service(session)))
 
 
-@router.get("/users/{subject}/formal-method-sources")
-async def formal_sources(_: FormalCaller, subject: str, svc: FormalService):
+@router.post("/users/{subject}/formal-method-sources")
+async def formal_sources(
+    request: Request,
+    _: FormalCaller,
+    subject: str,
+    svc: FormalService,
+    body: ResourceCriteria,
+    client: Replica | None = Depends(classification_client),
+) -> JSONResponse:
+    """KnowLab compares eligible references and rechecks the chosen definition on save."""
+    if request.query_params:
+        raise HTTPException(400, "unexpected_query_parameters")
     try:
-        return _out(await svc.sources(subject))
+        return _out(await svc.sources(subject, body.classification, client))
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

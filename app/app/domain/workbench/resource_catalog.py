@@ -55,16 +55,20 @@ class Unit(UnitKey):
     classification: Assignment | None
 
 
-class ResourceQuery(Strict):
-    classification: Filter | None = None
-    term: str = Field(default="", max_length=160, pattern=r"^[^\x00]*$")
-    page: int = Field(default=1, ge=1, le=2147483647, strict=True)
+class ResourceCriteria(Strict):
+    classification: Filter | None
 
     @model_validator(mode="after")
     def services_only(self) -> Self:
         if self.classification and any(c.industry for c in self.classification.choices):
             raise ValueError("Resources use service industries")
         return self
+
+
+class ResourceQuery(ResourceCriteria):
+    classification: Filter | None = None
+    term: str = Field(default="", max_length=160, pattern=r"^[^\x00]*$")
+    page: int = Field(default=1, ge=1, le=2147483647, strict=True)
 
 
 class CandidateSource(Strict):

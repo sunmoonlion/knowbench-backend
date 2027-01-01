@@ -160,10 +160,15 @@ async def test_sources_are_owner_scoped_reviewed_and_pinned(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = FormalMethods(repo, operations=(OPERATION,))
-        assert await svc.sources("other") == {"items": [], "labels": []}
+        assert await svc.sources("other") == {
+            "items": [],
+            "labels": [],
+            "specialty_matches": None,
+        }
         assert await FormalMethods(repo).sources("author") == {
             "items": [],
             "labels": [],
+            "specialty_matches": None,
         }
         public = await svc.sources("author")
         assert "only-server-knows" not in json.dumps(public)

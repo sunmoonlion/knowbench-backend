@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import create_autospec
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from test_source_licenses import license_record
 
 from app.application.errors.exceptions import UnauthorizedError
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.formal_methods import FormalMethods
 from app.bootstrap.api import create_app
 from app.domain.workbench.errors import NotFound
@@ -271,7 +273,21 @@ class FakeOidc(OidcProviderClient):
 @pytest.fixture
 def app_and_repo(monkeypatch):
     repo = MemoryRepository()
-    svc = FormalMethods(repo)
+    store = create_autospec(WorkbenchStore, instance=True, spec_set=True)
+    for method in (
+        repo.transaction,
+        repo.actor_for_subject,
+        repo.program_options,
+        repo.capability_assets,
+        repo.capability_asset,
+        repo.skill_file,
+        repo.formal_validation,
+        repo.insert_formal_validation,
+        repo.formal_method,
+        repo.insert_formal_method,
+    ):
+        getattr(store, method.__name__).side_effect = method
+    svc = FormalMethods(store)
     app = create_app(Settings())
     app.dependency_overrides[knowbot_runtime_routes.formal_methods] = lambda: svc
     env = {
@@ -296,8 +312,10 @@ async def test_asset_detail_cannot_claim_source_execution_rights(app_and_repo):
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://127.0.0.1"
     ) as client:
-        sources = await client.get(
-            f"{BASE}/users/author/formal-method-sources", headers=HEADERS
+        sources = await client.post(
+            f"{BASE}/users/author/formal-method-sources",
+            headers=HEADERS,
+            json={"classification": None},
         )
         assert sources.status_code == 200
         assert sources.json()["items"][0]["license_basis"] == "pending"
@@ -318,8 +336,10 @@ async def test_route_uses_configured_rights_without_exposing_review_evidence(
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://127.0.0.1"
     ) as client:
-        sources = await client.get(
-            f"{BASE}/users/author/formal-method-sources", headers=HEADERS
+        sources = await client.post(
+            f"{BASE}/users/author/formal-method-sources",
+            headers=HEADERS,
+            json={"classification": None},
         )
         assert sources.status_code == 200
         source = sources.json()["items"][0]
@@ -362,8 +382,10 @@ async def test_formal_endpoints_authenticate_before_repository(
         transport=ASGITransport(app=app), base_url="http://127.0.0.1"
     ) as http:
         calls = [
-            await http.get(
-                f"{BASE}/users/author/formal-method-sources", headers=headers
+            await http.post(
+                f"{BASE}/users/author/formal-method-sources",
+                headers=headers,
+                json={"classification": None},
             ),
             await http.get(
                 f"{BASE}/users/author/formal-method-sources/programs/{METHOD}/1",
@@ -448,11 +470,21 @@ async def test_sources_only_list_current_author_assets_and_never_private_fields(
                 json={"kind": kind, "name": "old", "content": "retired"},
             )
             assert rejected.status_code == 404
-        own = await http.get(f"{BASE}/users/author/formal-method-sources")
-        other = await http.get(f"{BASE}/users/other/formal-method-sources")
-        absent = await http.get(f"{BASE}/users/unknown/formal-method-sources")
+        url = f"{BASE}/users/author/formal-method-sources"
+        assert (await http.get(url)).status_code == 405
+        assert (await http.post(url, json={})).status_code == 422
+        mixed = await http.post(url + "?revision=1", json={"classification": None})
+        assert mixed.status_code == 400 and "items" not in mixed.json()
+        own = await http.post(url, json={"classification": None})
+        other = await http.post(
+            f"{BASE}/users/other/formal-method-sources", json={"classification": None}
+        )
+        absent = await http.post(
+            f"{BASE}/users/unknown/formal-method-sources", json={"classification": None}
+        )
     assert own.status_code == 200
     assert own.headers["cache-control"] == "no-store"
+    assert own.json()["specialty_matches"] is None
     assert own.json()["items"][0]["asset_id"] == ASSET
     assert own.json()["items"][0]["license_basis"] == "pending"
     assert "must-not-leak" not in own.text
@@ -462,7 +494,7 @@ async def test_sources_only_list_current_author_assets_and_never_private_fields(
     ] * len(own.json()["items"])
     assert "Synthetic instruction" not in own.text
     assert "title" not in own.json()["items"][0]
-    assert other.json() == {"items": [], "labels": []}
+    assert other.json() == {"items": [], "labels": [], "specialty_matches": None}
     assert absent.status_code == 404
 
 

@@ -17,6 +17,7 @@ from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchEr
 from app.domain.workbench.method_capabilities import ProgramCaller
 from app.domain.workbench.program_controls import ProgramListing
 from app.domain.workbench.resource_catalog import (
+    CandidateSource,
     Kind,
     LicensedEntry,
     PersonalResourcePage,
@@ -32,6 +33,7 @@ from app.domain.workbench.resource_catalog import (
 
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.formal_methods import FormalMethods
 
 
 def _callers(
@@ -73,7 +75,7 @@ async def current_catalog(client: Replica | None) -> Catalog:
 
 
 async def _rows(
-    svc: Capabilities,
+    svc: Capabilities | FormalMethods,
     owner: str,
     query: ResourceSearch,
     editions: Iterable[Edition],
@@ -81,6 +83,7 @@ async def _rows(
     plan: Query | None = None,
     target: ResourceTarget | None = None,
     detail: bool = False,
+    releases: dict[str, int] | None = None,
 ) -> ResourceRows:
     items = list(_builtins(query.locale)) if not query.asset_id else []
     licenses: dict[UUID, list[LicensedEntry]] = {}
@@ -125,9 +128,7 @@ async def _rows(
         owner,
         query,
         svc.operations,
-        {slug: release.offer.release for slug, release in svc.platform_skills.items()}
-        if query.kind in (None, "skill")
-        else {},
+        releases or {},
         [
             (item, licenses.get(item.id, []) if isinstance(item.id, UUID) else [])
             for item in items
@@ -209,7 +210,25 @@ async def search(
             source_id=query.asset_id,
             lock=target is not None,
         )
-    result = await _rows(svc, owner, query, editions.values(), plan=plan, target=target)
+    result = await _rows(
+        svc,
+        owner,
+        query,
+        editions.values(),
+        plan=plan,
+        target=target,
+        releases={
+            slug: release.offer.release for slug, release in svc.platform_skills.items()
+        }
+        if query.kind in (None, "skill")
+        else None,
+    )
+    return _page(owner, query, result)
+
+
+def _page(
+    owner: str, query: ResourceSearch, result: ResourceRows
+) -> PersonalResourcePage:
     total = result.sources if query.view == "sources" else result.units
     revision = digest(
         [
@@ -231,6 +250,45 @@ async def search(
         revision=revision,
         checked_at=datetime.now(UTC),
     )
+
+
+UnitRef = tuple[Kind, str, int, str]
+
+
+async def workshop_matches(
+    svc: FormalMethods,
+    owner: str,
+    plan: Query | None,
+    editions: Iterable[Edition],
+    refs: dict[UnitRef, int],
+) -> dict[str, list[str]] | None:
+    if plan is None:
+        return None
+    matches: dict[str, list[str]] = {}
+    if not refs:
+        return matches
+    # Use the directory's normal bounded pages and stop if its evidence changes between reads.
+    query = ResourceSearch(
+        view="units",
+        limit=50,
+        within=tuple(
+            CandidateSource(kind=k, asset_id=UUID(asset), revision=v, entry=e)
+            for k, asset, v, e in refs
+        ),
+    )
+    while True:
+        page = _page(owner, query, await _rows(svc, owner, query, editions, plan=plan))
+        for row in page.items:
+            if unit := row.unit:
+                i = refs[row.kind, str(row.id), unit.revision, unit.entry]
+                paths = matches.setdefault(str(i), [])
+                if unit.classification:
+                    paths.extend(p for p in unit.classification.paths if p not in paths)
+        if query.page * query.limit >= page.total:
+            return matches
+        query = query.model_copy(
+            update={"page": query.page + 1, "revision": page.revision}
+        )
 
 
 async def _authorized(svc: Capabilities, owner: str, target: ResourceTarget) -> Unit:

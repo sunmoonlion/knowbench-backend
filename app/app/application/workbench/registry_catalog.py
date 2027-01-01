@@ -7,6 +7,8 @@ from typing import Any
 from uuid import UUID
 
 from app.application.workbench import platform_programs
+from app.application.workbench.resource_catalog import UnitRef, workshop_matches
+from app.domain.classification import Query
 from app.domain.workbench.capabilities import (
     CapabilityError,
     require_open_protocol,
@@ -255,7 +257,7 @@ class SceneRegistry:
                     )
         raise NotFound("Operation unavailable")
 
-    async def sources(self, subject: str) -> dict[str, Any]:
+    async def sources(self, subject: str, plan: Query | None) -> dict[str, Any]:
         async with self.repo.transaction():
             owner = await self.methods._owner(subject)
             assets = await self.repo.capability_assets(owner)
@@ -266,16 +268,26 @@ class SceneRegistry:
             labels = await account_labels(self.repo, owner, assets)
             captions = {}
             candidates = []
-            lookups = set()
+            lookups: dict[FormalMethodSource, int] = {}
+            # Keep local installations until each is checked. A shared operation has one
+            # catalog entry, but two accounts cannot supply parts of a single match.
+            refs: dict[UnitRef, int] = {}
             for asset in assets:
                 for src in self.methods._sources(asset, subject, now=now):
                     if src.lookup:
                         # Multiple accounts may offer one operation. An author
                         # selects its contract, never the executor's account.
                         src = _catalog_source(src)
+                    if plan and src.kind in {"mcp", "skill_instruction"}:
+                        kind = "mcp" if src.kind == "mcp" else "skill"
+                        entry = src.entry if kind == "mcp" else "skill"
+                        refs[kind, str(asset["id"]), asset["revision"], entry] = (
+                            lookups.get(src, len(candidates))
+                        )
+                    if src.lookup:
                         if src in lookups:
                             continue
-                        lookups.add(src)
+                        lookups[src] = len(candidates)
                     if src.kind in ("skill_instruction", "skill_script"):
                         detail = asset["detail"]
                         captions[len(candidates)] = {
@@ -305,9 +317,8 @@ class SceneRegistry:
                 )
                 for row in await self.repo.program_options(owner)
             ]
-            for edition in (
-                await platform_programs.published(self.methods, subject)
-            ).values():
+            editions = await platform_programs.published(self.methods, subject)
+            for edition in editions.values():
                 if edition.license.program and edition.license.program.reference:
                     programs.append(
                         (
@@ -325,6 +336,10 @@ class SceneRegistry:
                     if licensed_entry is not None and key != licensed_entry:
                         continue
                     source = self.direct_source(revision, basis=basis, entry_key=key)
+                    if plan:
+                        refs[
+                            "program", str(revision.source_id), revision.version, key
+                        ] = len(candidates)
                     captions[len(candidates)] = {
                         "title": revision.name[:100],
                         "purpose": contract.purpose[:280],
@@ -359,9 +374,13 @@ class SceneRegistry:
                             license_basis=bases[key],
                         )
                     )
+            matches = await workshop_matches(
+                self.methods, owner, plan, editions.values(), refs
+            )
             # Presentation accompanies this exact listing only, never a frozen source.
             return {
                 "items": [src.model_dump(mode="json") for src in candidates],
+                "specialty_matches": matches,
                 "labels": [captions.get(i) for i in range(len(candidates))],
             }
 

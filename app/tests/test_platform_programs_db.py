@@ -141,7 +141,7 @@ async def test_multi_entry_license_never_exposes_another_launch(db):
         assert listing.access.entry_key == "cli"
         assert listing.program_contract.entrypoint.kind == "cli"
         assert not listing.program_contract.alternatives
-        rows = (await registry.sources(SUBJECT))["items"]
+        rows = (await svc.formal_sources.sources(SUBJECT))["items"]
         assert [
             item["entry"] for item in rows if item["source"] == str(sample.source_id)
         ] == ["cli"]
@@ -265,7 +265,7 @@ async def test_platform_program_actions_are_independent(db, case):
     async with db() as s:
         svc = build(WorkbenchRepository(s))
         registry = svc.formal_sources.registry
-        rows = (await registry.sources(SUBJECT))["items"]
+        rows = (await svc.formal_sources.sources(SUBJECT))["items"]
         matches = [r for r in rows if r["source"] == str(sample.source_id)]
         if case in ("trial", "expired", "wrong_release"):
             assert not matches

@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, create_autospec
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
@@ -25,8 +25,9 @@ from test_resource_catalog_db import ROOT
 from test_workbench_ledger_db import db as db
 from test_workbench_routes import principal
 
-from app.application.classification_replica import INDUSTRY
-from app.domain.classification import Catalog, Definition, Industry, Specialty
+from app.application.classification_replica import INDUSTRY, Replica
+from app.application.workbench.formal_methods import FormalMethods
+from app.domain.classification import Catalog, Definition, Filter, Industry, Specialty
 from app.domain.workbench.registry_sources import SourceDraft
 from app.domain.workbench.skill_installation import WrittenInput
 from app.domain.workbench.tool_registry import ToolRegistration
@@ -113,6 +114,29 @@ def filters(**choice):
     return dict(classification=dict(revision=3, choices=[choice]))
 
 
+async def workshop(db, operations=()):
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            await session.execute(
+                text("""INSERT INTO auth_user(id,issuer,subject,roles,scopes)
+                 VALUES (:owner,'test','draft-author','[]','[]')"""),
+                {"owner": OWNER},
+            )
+        svc = FormalMethods(repo, operations=operations)
+        replica = create_autospec(Replica, instance=True, spec_set=True)
+        replica.refresh.return_value = released()
+        query = Filter.model_validate(filters(specialties=[LOAN])["classification"])
+        page = await svc.sources("draft-author", query, replica)
+        assert "Secret details" not in str(page) and "print(1)" not in str(page)
+        matches = page["specialty_matches"]
+        return [
+            (item, matches[str(i)])
+            for i, item in enumerate(page["items"])
+            if str(i) in matches
+        ]
+
+
 async def test_only_one_operation_supplies_the_service_and_topic(db):
     remote = Remote()
     tool = dict(TOOLS[0], name="fetch", description="Get a record")
@@ -162,6 +186,8 @@ async def test_only_one_operation_supplies_the_service_and_topic(db):
         assert original.status_code == 200, original.text
         assert original.json()["classification"]["paths"] == ["Bank / Loans"]
         assert (await http.post(OPTIONS, json=b)).status_code == 200
+        [(op, paths)] = await workshop(db, operations)
+        assert op["entry"] == fetch["unit"]["entry"] and paths == ["Bank / Loans"]
         # Conversation filters narrow visible references before counting, without selecting.
         scoped = dict(view="units", **filters(specialties=[LOAN, STUDY]))
         ref = dict(
@@ -356,6 +382,16 @@ async def test_program_entry_and_whole_skill_share_one_filter_without_changing_v
                 for r in current
                 if r["kind"] == "program" and r["unit"]["revision"] == v["version"]
             }
+        rows_by_topic = await workshop(db)
+        assert len(rows_by_topic) == 2
+        assert {row["kind"] for row, _ in rows_by_topic} == {
+            "skill_instruction",
+            "registered_script",
+        }
+        [exact] = [
+            row for row, _ in rows_by_topic if row["kind"] == "registered_script"
+        ]
+        assert exact["version"] == "1" and exact["entry"] == first["unit"]["entry"]
         choices = f"{ROOT}/program-choices"
         assert (await http.get(choices)).status_code == 405
         legacy = await http.post(
