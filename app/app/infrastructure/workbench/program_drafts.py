@@ -79,7 +79,15 @@ class ProgramDrafts:
                     text("""
             SELECT d.*,h.version AS head_version,h.digest AS head_digest,
                 h.removed AS head_removed,c.digest AS compared_digest,
-                s.name,s.digest,s.kind,s.program_contract
+                s.name,s.digest,s.kind,s.program_contract,
+                (SELECT jsonb_object_agg(t.entry, jsonb_build_object(
+                   'operation',t.operation,'revision',t.revision,
+                   'classification_revision',t.classification_revision,
+                   'affiliations',t.affiliations,'paths',t.paths))
+                 FROM workbench_resource_specialties t
+                 WHERE t.owner_actor_id=d.owner_actor_id AND t.kind='program'
+                   AND t.asset_id=d.saved_id AND t.asset_revision=d.saved_version
+                   AND t.revision=1 AND t.request_hash=d.stamp) classifications
             FROM workbench_program_drafts d
             LEFT JOIN workbench_registry_sources s ON s.owner_actor_id=d.owner_actor_id
               AND s.source_id=d.saved_id AND s.version=d.saved_version
@@ -130,6 +138,7 @@ class ProgramDrafts:
             if row.compared_version
             else None,
             fields=row.fields,
+            classifications=row.classifications or {},
             operation_id=row.operation_id,
             saved=RegisteredSource(
                 source_id=row.saved_id,

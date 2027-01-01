@@ -1,6 +1,8 @@
 """HTTP checks for private program registration at the shared center."""
 
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -10,17 +12,34 @@ from sqlalchemy import text
 from test_auth_routes_security import FakeAuthService, session
 from test_capabilities_db import OTHER, OWNER, service
 from test_formal_method_use_routes_db import application
+from test_program_entrypoints import FUNCTION, OPTIONS
+from test_program_entrypoints import revision as mapped_revision
 from test_program_environment_requests_db import draft
+from test_resource_specialties_db import (
+    BANK,
+    FUND,
+    LOAN,
+    STUDY,
+    released,
+)
+from test_resource_specialties_db import (
+    OPTIONS as OPTIONS_PATH,
+)
 from test_workbench_ledger_db import db as db
 from test_workbench_routes import principal
 
 from app.domain.workbench.capabilities import digest
+from app.domain.workbench.program_drafts import ProgramFields
+from app.infrastructure.external.classification_sync import classification_client
 from app.interfaces.http.middleware import auth
 
 
 @pytest.fixture
 async def author(db, monkeypatch):
     app = application(db, service)
+    app.dependency_overrides[classification_client] = lambda: SimpleNamespace(
+        refresh=AsyncMock(return_value=released())
+    )
     del app.dependency_overrides[auth.get_web_current_user]
     browser = session("web", "profile:read").model_copy(
         update={"principal": principal(OWNER)}
@@ -276,3 +295,87 @@ async def test_inspection_only_reads_supplied_candidate(author, db):
             "workbench_calls",
         ):
             assert not await s.scalar(text(f"SELECT count(*) FROM {table}"))
+
+
+async def test_registration_keeps_each_program_entry_private_and_separate(author, db):
+    client, headers = author
+    path = f"{DRAFTS}/{uuid4()}"
+    first = ProgramFields.model_validate(
+        fields(mapped_revision(OPTIONS, "print(1)"))
+    ).model_dump(mode="json")
+    other = ProgramFields.model_validate(
+        fields(mapped_revision(FUNCTION, "print(1)"))
+    ).launch.model_dump(mode="json")
+    first["launch"]["classification"] = dict(
+        classification_revision=3, service_industries=[BANK], specialties=[LOAN]
+    )
+    other["classification"] = dict(
+        classification_revision=3, service_industries=[FUND], specialties=[STUDY]
+    )
+    data = dict(revision=0, origin=None, fields={**first, "alternatives": [other]})
+    bogus = {**data, "fields": {**first, "classification": other["classification"]}}
+    assert (await client.put(path, json=bogus, headers=headers)).status_code == 422
+    response = await client.put(path, json=data, headers=headers)
+    assert response.status_code == 200, response.text
+    original = response.json()
+    assert (await client.get(path)).json()["fields"] == original["fields"]
+    for patch, status in [
+        (dict(classification_revision=2), 409),
+        (dict(specialties=[LOAN]), 400),
+    ]:
+        bad_path = f"{DRAFTS}/{uuid4()}"
+        invalid = {**other, "classification": {**other["classification"], **patch}}
+        changed = dict(data, fields={**first, "alternatives": [invalid]})
+        pending = (await client.put(bad_path, json=changed, headers=headers)).json()
+        assert (
+            await client.post(
+                bad_path + "/decisions", json=decision(pending), headers=headers
+            )
+        ).status_code == status
+        assert (await client.get(bad_path)).json() == pending
+    async with db() as s:
+        assert not await s.scalar(
+            text("SELECT count(*) FROM workbench_resource_specialties")
+        )
+    cmd = decision(original)
+    url = path + "/decisions"
+    a, b = await asyncio.gather(
+        *(client.post(url, json=cmd, headers=headers) for _ in range(2))
+    )
+    assert a.status_code == b.status_code == 200, a.text
+    assert a.json() == b.json() == (await client.get(path)).json()
+    saved = a.json()["saved"]
+    assert "classification" not in str(saved)
+    unchanged = f"{DRAFTS}/{uuid4()}"
+    same = dict(data, origin={k: saved[k] for k in ("source_id", "version", "digest")})
+    reviewed = (await client.put(unchanged, json=same, headers=headers)).json()
+    assert (
+        await client.post(
+            unchanged + "/decisions", json=decision(reviewed), headers=headers
+        )
+    ).status_code == 409
+    assert (
+        await client.post(
+            unchanged + "/decisions",
+            json=decision(reviewed, "discard"),
+            headers=headers,
+        )
+    ).status_code == 200
+    tags = a.json()["classifications"]
+    assert tags["cli"]["affiliations"] == {BANK: [LOAN]}
+    assert tags["function:elapsed"]["affiliations"] == {FUND: [STUDY]}
+    assert tags["cli"]["operation"] != tags["function:elapsed"]["operation"]
+    for entry, tag in tags.items():
+        result = (await client.get(OPTIONS_PATH + "/" + tag["operation"])).json()
+        assert result["classification"] == tag
+        assert result["target"]["asset_id"] == saved["source_id"]
+        assert result["target"]["entry"] == entry
+    async with db() as s:
+        assert (
+            await s.scalar(text("SELECT count(*) FROM workbench_registry_sources")) == 1
+        )
+        assert (
+            await s.scalar(text("SELECT count(*) FROM workbench_resource_specialties"))
+            == 2
+        )
+        assert not await s.scalar(text("SELECT count(*) FROM workbench_calls"))

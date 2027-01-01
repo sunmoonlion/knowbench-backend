@@ -15,6 +15,7 @@ from app.domain.workbench.registry_sources import (
     RegisteredSource,
     SourceDraft,
 )
+from app.domain.workbench.resource_catalog import Assignment, ResourceAffiliation
 
 
 class DraftTarget(Strict):
@@ -83,11 +84,17 @@ class DraftBinding(Strict):
     target: str = Field(max_length=100)
 
 
-class DraftFile(Strict):
+class DraftEntry(Strict):
+    classification: ResourceAffiliation | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+
+class DraftFile(DraftEntry):
     kind: Literal["script_file"]
 
 
-class DraftCli(Strict):
+class DraftCli(DraftEntry):
     kind: Literal["cli"]
     input_mode: Literal["options", "file", "stdin"]
     bindings: list[DraftBinding] = Field(max_length=100)
@@ -95,7 +102,7 @@ class DraftCli(Strict):
     result: Literal["result_file", "json_stdout"]
 
 
-class DraftFunction(Strict):
+class DraftFunction(DraftEntry):
     kind: Literal["function"]
     name: str = Field(max_length=100)
     bindings: list[DraftBinding] = Field(max_length=100)
@@ -144,7 +151,7 @@ class ProgramFields(CandidateText):
         return cls.source_text(value)
 
     def _entrypoint(self, launch: Launch):
-        data = launch.model_dump()
+        data = launch.model_dump(exclude={"classification"})
         if launch.kind != "script_file":
             bindings = {row.field: row.target for row in launch.bindings}
             if len(bindings) != len(launch.bindings):
@@ -237,6 +244,9 @@ class ProgramDraft(Strict):
     fields: ProgramFields | None
     operation_id: UUID | None
     saved: RegisteredSource | None
+    classifications: dict[str, Assignment] = Field(
+        default_factory=dict, exclude_if=lambda tags: not tags
+    )
 
     @property
     def reviewed(self) -> DraftHead | None:

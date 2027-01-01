@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import AwareDatetime
 
+from app.application.classification_replica import Replica
 from app.application.workbench import (
     explanation_permissions,
     program_assistance,
@@ -78,6 +79,7 @@ from app.domain.workbench.source_tasks import (
     TrialStop,
     trial_target,
 )
+from app.infrastructure.external.classification_sync import classification_client
 from app.interfaces.endpoints.capability_dependencies import (
     method_read_service,
     service,
@@ -338,13 +340,16 @@ async def decide_draft(
     draft: UUID,
     body: DraftDecision,
     response: Response,
+    replica: Replica | None = Depends(classification_client),
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
     """Close a reviewed draft by discarding it or registering one private version."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await program_drafts.decide(svc.repo, _actor(user), draft, body)
+        return await program_drafts.decide(
+            svc, _actor(user), draft, body, replica=replica
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

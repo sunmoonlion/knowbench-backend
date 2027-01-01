@@ -34,7 +34,9 @@ async def test_three_versions_grouped_without_losing_the_caller_limit(db):
             )
             assert row.fields and row.fields.caller_limit == limit
             saved = (
-                await program_drafts.decide(repo, OWNER, row.draft_id, decision(row))
+                await program_drafts.decide(
+                    service(repo), OWNER, row.draft_id, decision(row)
+                )
             ).saved
             assert saved and saved.program_contract
             assert saved.program_contract.caller_limit == limit
@@ -68,7 +70,9 @@ async def test_runtime_only_program_never_offered_as_a_codex_tool(db):
             repo, OWNER, uuid4(), edit(caller_limit="runtime")
         )
         saved = (
-            await program_drafts.decide(repo, OWNER, row.draft_id, decision(row))
+            await program_drafts.decide(
+                service(repo), OWNER, row.draft_id, decision(row)
+            )
         ).saved
         assert saved
         [item] = (await conversation_programs.search(repo, OWNER, "", 1)).items

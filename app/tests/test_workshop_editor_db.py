@@ -1,6 +1,7 @@
 """Author-scoped candidate, independent expectation and idempotent adoption."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -14,6 +15,7 @@ from test_formal_method_use_routes_db import application
 from test_formal_script_execution_db import TARIFF
 from test_program_trials_db import PATH
 from test_registry_source_tasks_db import setup
+from test_resource_specialties_db import BANK, LOAN, released
 from test_workbench_ledger_db import OTHER, OWNER
 from test_workbench_ledger_db import db as db
 
@@ -21,6 +23,8 @@ from app.application.dto.shared_preferences import identity_digest
 from app.application.errors.exceptions import ForbiddenError, UnauthorizedError
 from app.application.workbench.source_tasks import drive_script
 from app.domain.workbench.capabilities import digest
+from app.domain.workbench.program_drafts import ProgramFields
+from app.infrastructure.external.classification_sync import classification_client
 from app.infrastructure.models.auth import AuthUser
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.http.internal import center_owner, workshop_editor
@@ -145,6 +149,9 @@ async def test_adoption_matches_only_original_successful_trial_and_binding(
 ):
     _, _, service, executor = await setup(db, "script")
     app = application(db, service)
+    app.dependency_overrides[classification_client] = lambda: SimpleNamespace(
+        refresh=AsyncMock(return_value=released())
+    )
     app.dependency_overrides[workshop_editor.author] = lambda: OWNER
     key = str(uuid4())
     path = ROOT + str(uuid4()) + "/" + key
@@ -159,7 +166,10 @@ async def test_adoption_matches_only_original_successful_trial_and_binding(
             assert reply.json()["request_digest"] == digest(data)
             return reply.json()["result"]
 
-        form = fields(example())
+        form = ProgramFields.model_validate(fields(example())).model_dump(mode="json")
+        form["launch"]["classification"] = dict(
+            classification_revision=3, service_industries=[BANK], specialties=[LOAN]
+        )
         if multiple:
             form = dict(
                 form,
@@ -255,6 +265,10 @@ async def test_adoption_matches_only_original_successful_trial_and_binding(
         assert first == duplicate == await send("check_adoption", **request)
         assert first["saved"]["version"] == 1 and not first["fields"]
         assert first["saved"]["digest"] == source["digest"]
+        assert "classification" not in str(source["program_contract"])
+        assert "classification" not in str(first["saved"])
+        [tag] = first["classifications"].values()
+        assert tag["affiliations"] == {BANK: [LOAN]}
         assert (await web.get(PATH, params=exact)).json() == result
         for action in ("adopt", "check_adoption"):
             for change in [

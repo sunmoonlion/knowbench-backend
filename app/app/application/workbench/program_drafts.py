@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
+from app.application.classification_replica import Replica
 from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench import resource_catalog
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_drafts import (
@@ -17,7 +20,11 @@ from app.domain.workbench.program_drafts import (
     WorkshopAdoption,
 )
 from app.domain.workbench.program_inspection import InspectionRequest, inspect_candidate
-from app.domain.workbench.registry_sources import SourceDraft
+from app.domain.workbench.registry_sources import ProgramContract, SourceDraft
+from app.domain.workbench.resource_catalog import ResourceAffiliation
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
 def _stamp(owner: str, draft: UUID, edit: DraftEdit) -> str:
@@ -161,15 +168,46 @@ async def _check_trial(
         )
 
 
+async def _register_choices(
+    svc: Capabilities,
+    owner: str,
+    source: UUID,
+    version: int,
+    stamp: str,
+    choices: dict[str, ResourceAffiliation],
+    replica: Replica | None,
+) -> None:
+    entries = (await resource_catalog.source_units(svc, owner, "program", source)).get(
+        version, {}
+    )
+    catalog = await resource_catalog.current_catalog(replica)
+    for entry, choice in choices.items():
+        if entry not in entries:
+            raise StaleStateVersion("Review this program entry")
+        await resource_catalog.initial_choice(
+            svc,
+            owner,
+            entries[entry],
+            "program",
+            source,
+            uuid4(),
+            choice,
+            stamp,
+            catalog,
+        )
+
+
 async def decide(
-    repo: WorkbenchStore,
+    svc: Capabilities,
     owner: str,
     draft: UUID,
     command: DraftDecision,
     *,
     workdraft: UUID | None = None,
     adoption: WorkshopAdoption | None = None,
+    replica: Replica | None = None,
 ) -> ProgramDraft:
+    repo = svc.repo
     if bool(adoption) != (workdraft is not None and command.action == "register"):
         raise StaleStateVersion("Confirm adoption from the current tool")
     basis = digest(adoption.model_dump(mode="json")) if adoption else None
@@ -195,12 +233,39 @@ async def decide(
             if row.origin:
                 await repo.lock_direct_source(owner, row.origin.source_id)
                 await repo.check_draft_origin(owner, row.origin, row.reviewed)
-            saved = await repo.register_direct_revision(
-                owner,
-                row.origin.source_id if row.origin else uuid4(),
-                row.reviewed.version + 1 if row.reviewed else 1,
-                program,
-            )
+            source = row.origin.source_id if row.origin else uuid4()
+            version = row.reviewed.version + 1 if row.reviewed else 1
+            choices = {
+                name: launch.classification
+                for name, launch in zip(
+                    program.program_contract.entries(),
+                    (row.fields.launch, *row.fields.alternatives),
+                    strict=True,
+                )
+                if launch.classification
+            }
+            if (
+                choices
+                and row.reviewed
+                and not row.reviewed.removed
+                and program.content_digest() == row.reviewed.digest
+            ):
+                prior = await repo.direct_revision(
+                    owner, source, row.reviewed.version, row.reviewed.digest
+                )
+                if (
+                    prior["name"] == program.name
+                    and ProgramContract.model_validate(prior["program_contract"])
+                    == program.program_contract
+                ):
+                    raise StaleStateVersion(
+                        "Use the existing version to change only its classification"
+                    )
+            saved = await repo.register_direct_revision(owner, source, version, program)
+            if choices:
+                await _register_choices(
+                    svc, owner, source, version, row.stamp, choices, replica
+                )
         await repo.close_draft(
             owner, draft, command, saved, workdraft=workdraft, basis=basis
         )

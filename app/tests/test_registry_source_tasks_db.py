@@ -174,7 +174,7 @@ async def test_registration_replay_requires_original_decision_and_json_types(db)
             stamp=row.stamp,
             action="register",
         )
-        receipt = await editor.decide(repo, OWNER, key, cmd)
+        receipt = await editor.decide(capability_service(repo), OWNER, key, cmd)
         assert receipt.saved
         source = receipt.saved.source_id
         for value in (1, True):
@@ -183,7 +183,7 @@ async def test_registration_replay_requires_original_decision_and_json_types(db)
                     await repo.register_direct_revision(OWNER, source, 1, draft(value))
         async with repo.transaction():
             await repo.register_direct_revision(OWNER, source, 2, draft(1))
-        assert await editor.decide(repo, OWNER, key, cmd) == receipt
+        assert await editor.decide(capability_service(repo), OWNER, key, cmd) == receipt
 
 
 async def test_script_uses_confirmed_version_and_recovers_receipt(db, monkeypatch):
@@ -1060,7 +1060,7 @@ async def test_pre_retirement_script_cannot_be_dispatched_from_an_old_expert_ses
             source=await resolve(repo, OWNER, req),
             arguments=req.arguments,
             budget_limit=Decimal(1),
-            quote=script_quote(svc),
+            quote=dict(script_quote(svc)),
         )
         tid = await accepted_source(repo, snap, "pre-retirement-program")
         await drive_script(svc, tid)

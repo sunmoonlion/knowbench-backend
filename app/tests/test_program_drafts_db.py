@@ -1,7 +1,6 @@
 """Private draft revision, enrollment and deletion share the program locks."""
 
 import asyncio
-from types import SimpleNamespace
 from typing import Literal
 from uuid import uuid4
 
@@ -10,6 +9,7 @@ from program_control_fixture import command_for, empty_workshop
 from program_draft_fixture import fields
 from pydantic import ValidationError
 from sqlalchemy import text
+from test_capabilities_db import service
 from test_program_environment_requests_db import draft
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
@@ -56,13 +56,13 @@ async def test_concurrent_new_versions_require_explicit_comparison(db):
         )
         with pytest.raises(StaleStateVersion):
             await controls.change(
-                SimpleNamespace(repo=repo), OWNER, removal, workshop=empty_workshop
+                service(repo), OWNER, removal, workshop=empty_workshop
             )
 
     async def save(row):
         async with db() as s:
             return await editor.decide(
-                WorkbenchRepository(s), OWNER, row.draft_id, decision(row)
+                service(WorkbenchRepository(s)), OWNER, row.draft_id, decision(row)
             )
 
     results = await asyncio.gather(*(save(r) for r in copies), return_exceptions=True)
@@ -74,6 +74,7 @@ async def test_concurrent_new_versions_require_explicit_comparison(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         latest = await editor.read(repo, OWNER, pending.draft_id)
+        assert latest.fields and pending.fields
         assert (
             latest.fields == pending.fields
             and latest.latest
@@ -109,7 +110,9 @@ async def test_concurrent_new_versions_require_explicit_comparison(db):
                 await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
             ).deletion_blocks
         )
-        saved = await editor.decide(repo, OWNER, latest.draft_id, decision(reviewed))
+        saved = await editor.decide(
+            service(repo), OWNER, latest.draft_id, decision(reviewed)
+        )
         assert saved.origin == pin and saved.compared == latest.latest
         assert (
             "delete"
@@ -143,7 +146,7 @@ async def test_original_version_is_preserved_when_the_head_moves_or_is_removed(d
         assert first.latest and first.latest.version == 2 and not first.compared
         assert first.fields
         with pytest.raises(StaleStateVersion):
-            await editor.decide(repo, OWNER, key, decision(first))
+            await editor.decide(service(repo), OWNER, key, decision(first))
         with pytest.raises(StaleStateVersion):
             await editor.candidate(repo, OWNER, key, first.revision, first.stamp)
         with pytest.raises(ValidationError):
@@ -192,9 +195,9 @@ async def test_original_version_is_preserved_when_the_head_moves_or_is_removed(d
         third = await editor.read(repo, OWNER, key)
         assert third.latest and third.latest.version == 3 and not third.latest.removed
         with pytest.raises(StaleStateVersion):
-            await editor.decide(repo, OWNER, key, decision(second))
+            await editor.decide(service(repo), OWNER, key, decision(second))
         await controls.change(
-            SimpleNamespace(repo=repo),
+            service(repo),
             OWNER,
             await command_for(
                 repo, OWNER, pin.model_copy(update={"version": 3}), "delete"
@@ -221,10 +224,10 @@ async def test_original_version_is_preserved_when_the_head_moves_or_is_removed(d
             ),
         )
         cmd = decision(final)
-        receipt = await editor.decide(repo, OWNER, key, cmd)
+        receipt = await editor.decide(service(repo), OWNER, key, cmd)
         assert receipt.origin == pin and receipt.compared == refreshed.latest
         assert receipt.saved and receipt.saved.version == 4
-        assert receipt == await editor.decide(repo, OWNER, key, cmd)
+        assert receipt == await editor.decide(service(repo), OWNER, key, cmd)
         assert (
             await s.scalar(text("SELECT count(*) FROM workbench_registry_sources")) == 4
         )
@@ -246,17 +249,17 @@ async def test_late_write_cannot_reopen_discarded_draft_or_erase_other_edits(db)
     async with db() as s:
         repo = WorkbenchRepository(s)
         with pytest.raises(StaleStateVersion):
-            await editor.decide(repo, OWNER, key, decision(first))
+            await editor.decide(service(repo), OWNER, key, decision(first))
         row = await editor.read(repo, OWNER, key)
         assert row.revision == 2 and row.fields and row.fields.name in {"A", "B"}
         cmd = decision(row, "discard")
-        closed = await editor.decide(repo, OWNER, key, cmd)
+        closed = await editor.decide(service(repo), OWNER, key, cmd)
         assert (
             not closed.saved
             and not closed.fields
             and closed.operation_id == cmd.operation_id
         )
-        assert await editor.decide(repo, OWNER, key, cmd) == closed
+        assert await editor.decide(service(repo), OWNER, key, cmd) == closed
         with pytest.raises(StaleStateVersion):
             await update(edit(2))
         assert not await s.scalar(
@@ -279,7 +282,7 @@ async def test_receipt_failure_rolls_back_private_version_and_keeps_work(
         with monkeypatch.context() as patch:
             patch.setattr(repo, "close_draft", fail)
             with pytest.raises(RuntimeError):
-                await editor.decide(repo, OWNER, row.draft_id, decision(row))
+                await editor.decide(service(repo), OWNER, row.draft_id, decision(row))
         assert await editor.read(repo, OWNER, row.draft_id) == row
         assert not await s.scalar(
             text("select count(*) from workbench_registry_sources")
@@ -291,4 +294,4 @@ async def test_receipt_failure_rolls_back_private_version_and_keeps_work(
                 )
             )
         with pytest.raises(StaleStateVersion):
-            await editor.decide(repo, OWNER, row.draft_id, decision(row))
+            await editor.decide(service(repo), OWNER, row.draft_id, decision(row))

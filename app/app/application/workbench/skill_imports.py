@@ -398,7 +398,7 @@ async def install(
                 body.operation_id,
                 body.classification,
                 proof,
-                replica,
+                await resource_catalog.current_catalog(replica),
             )
             assigned = saved.classification
         await svc.repo.finish_skill_import(

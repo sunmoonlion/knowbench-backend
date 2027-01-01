@@ -47,7 +47,9 @@ from app.domain.workbench.mcp_refresh import RefreshRequest
 from app.domain.workbench.resource_permissions import ResourceDecision
 from app.domain.workbench.script_contract_generated import (
     SCRIPT_REVISION,
+    ProgramImage,
     ScriptContainerMeter,
+    ScriptEnvironment,
 )
 from app.domain.workbench.script_io import input_manifest
 from app.domain.workbench.script_pricing import ScriptTariff, rated_usage
@@ -126,6 +128,9 @@ class Executor:
         self.calls = []
         self.receipts = {}
         self.meters = {}
+
+    async def offers(self, image: ProgramImage | ScriptEnvironment) -> bool:
+        return False  # The fixture carries no additional execution images.
 
     async def prepare(self, owner, run, body):
         pass
@@ -544,7 +549,7 @@ async def mixed_expert(
             script_tariff=TARIFF.model_copy(update={"provisioner_url": executor.url})
             if isinstance(executor, SkillExecutor)
             else TARIFF,
-            source_licenses=records,
+            source_licenses=tuple(records),
         )
 
     conductor = KnowbotTestConductor(workbench_stores(db), formal_capabilities=factory)
@@ -862,11 +867,11 @@ async def test_program_check_history_is_scoped_and_read_only(db):
         assert row["source_digest"] == req.draft.source.fingerprint()
         assert "execution_input" not in json.dumps(page) and "cases" not in row["suite"]
         for i in (1, 2, 3):
-            foreign = list(scope)
-            foreign[i] = uuid4()
+            foreign = list(scope[1:])
+            foreign[i - 1] = uuid4()
             assert not (
                 await program_checks(
-                    svc, foreign[0], foreign[1], foreign[2], foreign[3], None
+                    svc, scope[0], foreign[0], foreign[1], foreign[2], None
                 )
             )["rows"]
         with pytest.raises(NotFound):
@@ -1506,7 +1511,7 @@ async def test_validation_waits_for_original_meter_before_sealing_evidence(
     async with db() as session:
         repo = WorkbenchRepository(session)
         record = await repo.formal_validation(OWNER, str(req.run_id))
-        assert record["execution_evidence"] is None
+        assert record is not None and record["execution_evidence"] is None
         call = await repo.capability_call(OWNER, cid)
         assert call["receipt_problem"].startswith(
             "receipt_conflict:" if conflict else "collector_unavailable:"
@@ -1534,6 +1539,7 @@ async def test_validation_waits_for_original_meter_before_sealing_evidence(
         repo = WorkbenchRepository(session)
         validation = await repo.formal_validation(OWNER, str(req.run_id))
         if not cancel:
+            assert validation is not None
             assert Decimal(validation["execution_evidence"]["script_cost"]) == Decimal(
                 "0.04"
             )

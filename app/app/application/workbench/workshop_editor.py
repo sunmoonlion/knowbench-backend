@@ -6,6 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from app.application.classification_replica import Replica
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import (
     explanation_permissions,
@@ -55,6 +56,7 @@ async def edit(
     workdraft: UUID,
     draft: UUID,
     cmd: commands.EditorCommand,
+    replica: Replica | None = None,
 ) -> commands.EditorResult:
     repo = svc.repo
     if isinstance(cmd, commands.Open):
@@ -89,7 +91,13 @@ async def edit(
             action="register" if adoption else "discard",
         )
         return await program_drafts.decide(
-            repo, owner, draft, decision, workdraft=workdraft, adoption=adoption
+            svc,
+            owner,
+            draft,
+            decision,
+            workdraft=workdraft,
+            adoption=adoption,
+            replica=replica,
         )
     if isinstance(
         cmd, (commands.TrialRun, commands.TrialReview, commands.Trials, commands.Stop)

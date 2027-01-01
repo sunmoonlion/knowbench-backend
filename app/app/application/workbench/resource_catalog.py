@@ -256,7 +256,9 @@ async def classify(
         unit = await _authorized(svc, owner, body.target)
         if original:
             return original
-        return await _save_choice(svc, owner, unit, body, proof, client)
+        return await _save_choice(
+            svc, owner, unit, body, proof, await current_catalog(client)
+        )
 
 
 async def initial_choice(
@@ -268,7 +270,7 @@ async def initial_choice(
     operation: UUID,
     choice: ResourceAffiliation,
     proof: str,
-    client: Replica | None,
+    catalog: Catalog,
 ) -> SpecialtyReceipt:
     """Use the locked version and transaction of the originating registration."""
     body = ResourceEdit(
@@ -283,7 +285,7 @@ async def initial_choice(
             definition=unit.definition,
         ),
     )
-    return await _save_choice(svc, owner, unit, body, proof, client)
+    return await _save_choice(svc, owner, unit, body, proof, catalog)
 
 
 async def _save_choice(
@@ -292,13 +294,12 @@ async def _save_choice(
     unit: Unit,
     body: ResourceEdit,
     proof: str,
-    client: Replica | None,
+    catalog: Catalog,
 ) -> SpecialtyReceipt:
     if (
         unit.classification.revision if unit.classification else 0
     ) != body.expected_revision:
         raise StaleStateVersion("Check the latest classification")
-    catalog = await current_catalog(client)
     if catalog.revision != body.classification_revision:
         raise StaleStateVersion("Check the current classification")
     try:

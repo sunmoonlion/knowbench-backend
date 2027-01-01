@@ -4775,6 +4775,17 @@
     "DraftCli": {
       "additionalProperties": false,
       "properties": {
+        "classification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceAffiliation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "kind": {
           "const": "cli",
           "title": "Kind",
@@ -4910,6 +4921,17 @@
     "DraftFile": {
       "additionalProperties": false,
       "properties": {
+        "classification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceAffiliation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "kind": {
           "const": "script_file",
           "title": "Kind",
@@ -4925,6 +4947,17 @@
     "DraftFunction": {
       "additionalProperties": false,
       "properties": {
+        "classification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceAffiliation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "kind": {
           "const": "function",
           "title": "Kind",
@@ -10263,6 +10296,13 @@
               "type": "null"
             }
           ]
+        },
+        "classifications": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Assignment"
+          },
+          "title": "Classifications",
+          "type": "object"
         }
       },
       "required": [
