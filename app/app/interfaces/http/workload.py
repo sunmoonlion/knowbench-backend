@@ -78,6 +78,7 @@ def workload(route: APIRoute) -> Allowance:
         return STATUS
     if name in {
         "personal_resources",
+        "specialty_options",
         "usage_history",
         "public_operations",
         "read_discovery",

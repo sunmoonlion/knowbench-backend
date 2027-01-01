@@ -20,8 +20,9 @@ from fastapi.responses import (
     Response,
     StreamingResponse,
 )
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue
 
+from app.application.classification_replica import Replica
 from app.application.workbench import (
     connection_changes,
     mcp_refresh,
@@ -63,6 +64,7 @@ from app.application.workbench.turn_inventory import declarations
 from app.application.workbench.turn_search import search
 from app.bootstrap.workbench import knowbase_v2
 from app.domain.security import Principal
+from app.domain.specialty_display import vocabulary
 from app.domain.workbench.capabilities import (
     ActionDecision,
     CapabilityError,
@@ -126,7 +128,12 @@ from app.domain.workbench.read_approvals import (
     ReadWithdrawal,
     ReadWithdrawalReceipt,
 )
-from app.domain.workbench.resource_catalog import PersonalResourcePage, ResourceSearch
+from app.domain.workbench.resource_catalog import (
+    PersonalResourcePage,
+    ResourceEdit,
+    ResourceSearch,
+    SpecialtyReceipt,
+)
 from app.domain.workbench.resource_context import SEARCH
 from app.domain.workbench.resource_grants import GrantFilters, Grants
 from app.domain.workbench.resource_handoffs import (
@@ -171,6 +178,7 @@ from app.domain.workbench.wording_turn import (
 from app.domain.workbench.wording_turn import (
     WordingReceipt,
 )
+from app.infrastructure.external.classification_sync import classification_client
 from app.interfaces.endpoints.capability_dependencies import (
     method_read_service,
     service,
@@ -383,13 +391,63 @@ async def usage_visibility(
 async def personal_resources(
     response: Response,
     body: ResourceSearch,
+    replica: Replica | None = Depends(classification_client),
     user: Principal = Depends(get_web_current_user),
     svc: Capabilities = Depends(service),
-):
+) -> PersonalResourcePage:
     """The shared center requests one owner-scoped resource page, never a method catalog."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await resource_catalog.search(svc, _actor(user), body)
+        return await resource_catalog.search(svc, _actor(user), body, replica)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/workbench/method-skill-center/resources/specialties")
+async def specialty_options(
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    replica: Replica | None = Depends(classification_client),
+) -> dict[str, JsonValue]:
+    """The center's picker uses the same active release for browsing and corrections."""
+    response.headers["Cache-Control"] = "private, no-store"
+    _actor(user)
+    return vocabulary(await resource_catalog.current_catalog(replica))
+
+
+@router.post(
+    "/workbench/method-skill-center/resources/specialties",
+    response_model=SpecialtyReceipt,
+)
+async def organize_resource(
+    response: Response,
+    body: ResourceEdit,
+    user: Principal = Depends(get_web_current_user),
+    svc: Capabilities = Depends(service),
+    replica: Replica | None = Depends(classification_client),
+) -> SpecialtyReceipt:
+    """The owner files a private correction from an exact resource entry."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await resource_catalog.classify(svc, _actor(user), body, replica)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/resources/specialties/{operation}",
+    response_model=SpecialtyReceipt,
+)
+async def resource_classification_receipt(
+    response: Response,
+    operation: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc: Capabilities = Depends(service),
+) -> SpecialtyReceipt:
+    """Recover the original decision after an interruption without writing it again."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await resource_catalog.receipt(svc, _actor(user), operation)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

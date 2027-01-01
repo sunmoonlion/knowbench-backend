@@ -119,6 +119,8 @@ async def world(db, *, multi=False):
 
 async def test_multi_entry_license_never_exposes_another_launch(db):
     from app.application.workbench.platform_programs import versions
+    from app.application.workbench.resource_catalog import search
+    from app.domain.workbench.resource_catalog import ResourceSearch
 
     factory, executor, sample, _, _ = await world(db, multi=True)
     async with db() as s:
@@ -126,6 +128,16 @@ async def test_multi_entry_license_never_exposes_another_launch(db):
         registry = svc.formal_sources.registry
         visible = await versions(svc, OWNER, SUBJECT, sample.source_id, 2)
         [listing] = visible
+        page = await search(
+            svc,
+            OWNER,
+            ResourceSearch(view="units", asset_id=sample.source_id, kind="program"),
+        )
+        assert page.source_count == page.unit_count == 1
+        assert [
+            (row.unit.entry, row.unit.revision) for row in page.items if row.unit
+        ] == [("cli", 2)]
+        assert listing.access != "owner" and listing.program_contract is not None
         assert listing.access.entry_key == "cli"
         assert listing.program_contract.entrypoint.kind == "cli"
         assert not listing.program_contract.alternatives

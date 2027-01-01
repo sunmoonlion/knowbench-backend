@@ -5,8 +5,17 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
+from app.domain.classification import Query
 from app.domain.workbench.capabilities import DiscoverySettings, DiscoveryUpdate
-from app.domain.workbench.resource_catalog import Resource, ResourceSearch
+from app.domain.workbench.resource_catalog import (
+    LicensedEntry,
+    Resource,
+    ResourceEdit,
+    ResourceRows,
+    ResourceSearch,
+    ResourceTarget,
+    SpecialtyReceipt,
+)
 from app.domain.workbench.resource_history import UsageFilters, VisibilityChoice
 from app.domain.workbench.tool_operations import OperationCatalog
 
@@ -27,8 +36,21 @@ class ResourceCenterStore(Protocol):
         query: ResourceSearch,
         operations: OperationCatalog,
         releases: dict[str, int],
-        extra: list[tuple[Resource, Any]],
-    ) -> tuple[list[Resource], int, tuple[int | None, int | None]]: ...
+        extra: list[tuple[Resource, list[LicensedEntry]]],
+        plan: Query | None,
+        target: ResourceTarget | None,
+    ) -> ResourceRows: ...
+    async def resource_specialty_receipt(
+        self, owner: str, operation: UUID, proof: str | None = None
+    ) -> SpecialtyReceipt | None: ...
+    async def save_resource_specialty(
+        self,
+        owner: str,
+        body: ResourceEdit,
+        proof: str,
+        groups: dict[str, list[str]],
+        paths: list[str],
+    ) -> SpecialtyReceipt: ...
     async def grant_registrations(self, owner: str) -> Sequence[Mapping[str, Any]]: ...
     async def grant_tasks(self, owner: str, task_id: UUID | None) -> Sequence[UUID]: ...
     async def grant_reads(

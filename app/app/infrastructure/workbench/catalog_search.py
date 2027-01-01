@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from dataclasses import asdict
 
+from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.workbench.resource_catalog import Resource, ResourceSearch
+from app.domain.classification import Query
+from app.domain.workbench.resource_catalog import (
+    Kind,
+    LicensedEntry,
+    Resource,
+    ResourceRows,
+    ResourceSearch,
+    ResourceTarget,
+)
 from app.domain.workbench.tool_operations import OperationCatalog
 from app.infrastructure.workbench.catalog_entries import fold
 from app.infrastructure.workbench.program_controls import PROGRAM_STATE
@@ -16,17 +25,18 @@ from app.infrastructure.workbench.program_recommendations import (
     LATEST_CHOICE,
     RECOMMENDED,
 )
+from app.infrastructure.workbench.resource_specialties import ResourceSpecialties
 
 # Reads only connection pins and the approval summaries for installed services.
 # The view is for discovery. It is never a proof accepted at dispatch.
 _CONNECTIONS = """
 services AS (
  SELECT * FROM jsonb_to_recordset(CAST(:services AS jsonb)) AS s
- (id text,revision int,url text,provider text,auth text[],name text,purpose text,terms text[],pins jsonb)
+ (id text,environment text,revision int,url text,provider text,auth text[],name text,purpose text,terms text[],pins jsonb)
 ),
 accounts AS (
  SELECT a.id::text AS id, a.name,a.revision,a.updated_at,e->>'account' AS account,
-        e->>'url' AS url,s.name AS origin,s.purpose,
+        e->>'url' AS url,s.name AS origin,s.purpose,s.id AS service,s.environment,
         ARRAY(SELECT jsonb_array_elements_text(e->'terms')) || s.terms AS terms,
         CASE WHEN s.id IS NULL AND a.status!='disconnected' THEN 'disabled' ELSE a.status END AS status,
         s.id IS NULL OR COALESCE(r.pending OR r.failed OR cardinality(r.held)>0,false) AS notice,
@@ -58,14 +68,22 @@ SELECT jsonb_build_object('kind','mcp','id',id,'name',name,'revision',revision,'
  'account',account,'origin',origin,'purpose',coalesce(purpose,''),
  'status',CASE WHEN status='active' AND enabled IS NULL THEN 'no_operations' ELSE status END,
  'attention',notice OR status IN ('disconnected','reauth_required') OR (status='active' AND enabled IS NULL)),
- terms,enabled::text FROM accounts
+ terms,enabled::text,
+ CASE WHEN p.key IS NOT NULL THEN jsonb_build_object('entry',p.key,
+    'revision',revision,'basis',p.value->>'basis',
+    'purpose',left(coalesce(d.descriptor->>'description',''),1000)) END
+FROM accounts a LEFT JOIN LATERAL jsonb_each(enabled) p ON true
+LEFT JOIN workbench_mcp_contracts d ON d.service_id=a.service::uuid AND d.environment=a.environment
+ AND d.native_name=p.key AND d.descriptor_digest=p.value->>'digest'
 """
 _SKILL = """
 SELECT jsonb_build_object('kind','skill','id',a.id,'revision',a.revision,'name',e->>'title',
   'changed_at',greatest(a.updated_at,i.updated_at),'version',e->>'version','purpose',e->>'purpose',
   'origin',label,'status',CASE WHEN missing THEN 'missing_dependency' ELSE a.status END,
   'has_update',updated,'attention',updated OR missing OR a.status='reauth_required'),
-  ARRAY(SELECT jsonb_array_elements_text(e->'terms')) || lower(label), NULL::text
+  ARRAY(SELECT jsonb_array_elements_text(e->'terms')) || lower(label), NULL::text,
+  CASE WHEN a.status='active' AND e->>'sha' IS NOT NULL THEN
+    jsonb_build_object('entry','skill','revision',a.revision,'basis',e->>'sha','purpose',e->>'purpose') END
 FROM workbench_capability_assets a JOIN workbench_skill_installations i ON i.current_id=a.id
 CROSS JOIN LATERAL (SELECT a.catalog_entry) AS x(e)
 CROSS JOIN LATERAL (SELECT
@@ -91,7 +109,9 @@ SELECT jsonb_build_object('kind','program','id',s.source_id,'name',s.name,'versi
  'attention',state IN ('disabled','withdrawn','deleting','missing_contract') OR EXISTS (
        SELECT FROM workbench_program_changes c JOIN workbench_program_notices n USING(owner_actor_id,operation_id)
        WHERE c.owner_actor_id=s.owner_actor_id AND c.source_id=s.source_id AND n.seen_at IS NULL)),
- idx.terms || lower(:created),NULL::text
+ -- Only the name belongs to the whole source. The indexed purpose belongs to the latest version.
+ (CASE WHEN (u.unit->>'revision')::int <> idx.version THEN idx.terms[1:1] ELSE idx.terms END)
+   || lower(:created),NULL::text,u.unit
 FROM workbench_program_search idx
 CROSS JOIN LATERAL (
     SELECT name,source_id,version,owner_actor_id,program_contract,registered_at,withdrawn_at,
@@ -114,17 +134,28 @@ CROSS JOIN LATERAL (
 ) g
 CROSS JOIN LATERAL (SELECT CASE WHEN s.program_contract IS NULL AND s.withdrawn_at IS NULL AND s.disabled_at IS NULL
       THEN 'missing_contract' ELSE {PROGRAM_STATE} END) v(state)
+LEFT JOIN LATERAL (
+    SELECT jsonb_build_object('entry',
+          CASE WHEN jsonb_array_length(coalesce(c->'alternatives','[]'))=0 THEN e->>'path'
+               WHEN e->>'kind'='function' THEN 'function:' || (e->>'name') ELSE e->>'kind' END,
+          'revision',r.version,'basis',r.digest,'purpose',c->>'purpose') AS unit
+    FROM workbench_registry_sources r CROSS JOIN LATERAL (SELECT r.program_contract) x(c)
+    CROSS JOIN LATERAL jsonb_array_elements(jsonb_build_array(c->'entrypoint') || coalesce(c->'alternatives','[]')) t(e)
+    WHERE r.owner_actor_id=idx.owner_actor_id AND r.source_id=idx.source_id AND r.kind='script'
+      AND c IS NOT NULL AND r.disabled_at IS NULL AND r.withdrawn_at IS NULL AND r.deletion_id IS NULL
+) u ON true
 WHERE idx.owner_actor_id=:owner
-  AND (:term='' OR strpos(lower(:created),:term)>0 OR EXISTS(SELECT FROM unnest(idx.terms) t WHERE strpos(t,:term)>0))
   AND (CAST(:asset AS text) IS NULL OR idx.source_id=CAST(CAST(:asset AS text) AS uuid))
 """
 
 _EXTRA = """
-SELECT item,terms,proof FROM jsonb_to_recordset(CAST(:extra AS jsonb)) AS t(item jsonb, terms text[],proof text)
+SELECT item,terms || coalesce(e->>'term',''),e->>'license',e-'license'-'term'
+ FROM jsonb_to_recordset(CAST(:extra AS jsonb)) AS t(item jsonb, terms text[],entries jsonb)
+ LEFT JOIN LATERAL jsonb_array_elements(entries) AS v(e) ON true
 """
 
 
-def statement(kind):
+def statement(kind: Kind | None) -> str:
     parts = [_EXTRA]
     if kind in (None, "mcp"):
         parts.append(_MCP)
@@ -134,35 +165,74 @@ def statement(kind):
         parts.append(_PROGRAM)
     union = " UNION ALL ".join(parts)
     preamble = _CONNECTIONS + "," if kind != "program" else ""
-    # Two bounded passes over the same snapshot. Avoid retaining full matching
-    # rows for a window count, or concatenating all rows into a cursor token.
-    return f"""WITH {preamble} catalog(item,terms,proof) AS NOT MATERIALIZED ({union}),
-       hits AS NOT MATERIALIZED (
-       SELECT item, :term=ANY(terms) AS exact,proof FROM catalog
-       WHERE (CAST(:asset AS text) IS NULL OR item->>'id'=CAST(:asset AS text))
+    # Only the current owner's exact, visible units can join a classification.
+    # Group after matching. A sibling operation cannot supply the second half of a condition.
+    return f"""WITH {preamble} catalog(item,terms,proof,seed) AS NOT MATERIALIZED ({union}),
+    choices AS (
+        SELECT * FROM jsonb_to_recordset(CAST(:choices AS jsonb))
+          AS c(services text[],specialties text[],unclassified boolean)
+    ), visible AS NOT MATERIALIZED (
+       SELECT item,proof, :term<>'' AND (:term=ANY(terms) OR lower(seed->>'entry')=:term) AS exact,
+          seed-'basis' || jsonb_build_object('definition',
+            encode(sha256(convert_to(jsonb_build_array(item->>'kind',item->>'id',seed->>'entry',
+               CASE WHEN item->>'kind'='program' THEN seed->>'revision' END,seed->>'basis')::text,'UTF8')),'hex')) AS unit
+       FROM catalog WHERE (CAST(:asset AS text) IS NULL OR item->>'id'=CAST(:asset AS text))
+         AND (CAST(:entry AS text) IS NULL OR (seed->>'entry'=:entry AND (seed->>'revision')::int=:version))
          AND (NOT :attention OR (item->>'attention')::boolean)
-         AND (:term='' OR EXISTS (SELECT FROM unnest(terms) t WHERE strpos(t,:term)>0))
+         AND (NOT :units OR seed IS NOT NULL)
+         AND (:term='' OR EXISTS (SELECT FROM unnest(terms) t WHERE strpos(t,:term)>0)
+           OR strpos(lower(seed->>'entry'),:term)>0 OR strpos(lower(seed->>'purpose'),:term)>0)
+    ), hits AS NOT MATERIALIZED (
+       SELECT item,proof,coalesce(exact,false) exact,unit||jsonb_build_object('classification',to_jsonb(a)) AS u
+       FROM visible
+       LEFT JOIN LATERAL (
+           SELECT operation,revision,classification_revision,affiliations,paths FROM workbench_resource_specialties
+           WHERE owner_actor_id=:owner AND kind=item->>'kind'
+             AND asset_id=(CASE WHEN unit IS NOT NULL THEN item->>'id' END)::uuid
+             AND entry=unit->>'entry' AND definition=unit->>'definition'
+           ORDER BY revision DESC LIMIT 1
+       ) a ON unit IS NOT NULL
+       WHERE NOT EXISTS(SELECT FROM choices) OR (unit IS NOT NULL AND EXISTS(
+          SELECT FROM choices c WHERE CASE WHEN c.unclassified THEN
+            a.affiliations IS NULL OR a.affiliations=jsonb_build_object()
+          ELSE EXISTS (
+            SELECT FROM jsonb_each(a.affiliations) g
+            WHERE (cardinality(c.services)=0 OR g.key=ANY(c.services))
+              AND (cardinality(c.specialties)=0 OR g.value ?| c.specialties)
+          ) END))
     ), summary AS (
-       SELECT count(*) total,bit_xor(hashtextextended(row(item,proof)::text,17)) h1,
-          bit_xor(hashtextextended(row(item,proof)::text,89)) h2 FROM hits
+       SELECT count(DISTINCT (item->>'kind',item->>'id')) sources,count(u) units,
+          count(u) FILTER(WHERE item->>'kind'='skill') skills,
+          bit_xor(hashtextextended(row(item,proof,u)::text,17)) h1,
+          bit_xor(hashtextextended(row(item,proof,u)::text,89)) h2 FROM hits
     ), page AS (
-       SELECT item FROM hits ORDER BY exact DESC,(item->>'attention')::boolean DESC,
-         (item->>'changed_at')::timestamptz DESC NULLS LAST,item->>'kind',item->>'id'
+       SELECT item || CASE WHEN :units THEN jsonb_build_object('unit',u) ELSE jsonb_build_object() END AS display
+       FROM (SELECT item, CASE WHEN :units THEN u END AS u,bool_or(exact) AS exact
+             FROM hits GROUP BY item,CASE WHEN :units THEN u END) grouped
+       ORDER BY exact DESC,(item->>'attention')::boolean DESC,
+         (item->>'changed_at')::timestamptz DESC NULLS LAST,item->>'kind',item->>'id',
+         (u->>'revision')::int DESC,u->>'entry'
        LIMIT :size OFFSET :offset
-    ) SELECT total,h1,h2,ARRAY(SELECT item FROM page) items FROM summary"""
+    ) SELECT sources,units,skills,h1,h2,ARRAY(SELECT display FROM page) items FROM summary"""
 
 
-class CatalogSearch:
+class CatalogSearch(ResourceSpecialties):
     session: AsyncSession
     default_catalog: OperationCatalog
 
-    async def _installed(self, owner, operations):
+    async def _installed(
+        self, owner: str, operations: OperationCatalog, lock: bool
+    ) -> list[dict[str, JsonValue]]:
         from app.infrastructure.workbench.mcp_deployments import personal_services
         from app.infrastructure.workbench.mcp_rules import admitted
 
-        directory = await personal_services(self.session, owner, installed_only=True)
+        directory = await personal_services(
+            self.session, owner, installed_only=True, lock=lock
+        )
         self.default_catalog.replace(await admitted(self.session, directory))
-        policies = {s.url: {} for s in directory.values()}
+        policies: dict[str, dict[str, JsonValue]] = {
+            s.url: {} for s in directory.values()
+        }
         for op in operations.listing_operations(set(policies)):
             if op.agent_approved:
                 policies[op.service_url][op.tool_name] = dict(
@@ -173,12 +243,13 @@ class CatalogSearch:
         return [
             dict(
                 id=str(s.service_id),
+                environment=s.environment,
                 url=s.url,
                 name=s.name,
                 purpose=s.purpose,
                 revision=s.revision,
                 provider=s.provider_id,
-                auth=s.authentication,
+                auth=list(s.authentication),
                 terms=[fold(s.name), fold(s.purpose)],
                 pins=policies[s.url],
             )
@@ -191,8 +262,10 @@ class CatalogSearch:
         query: ResourceSearch,
         operations: OperationCatalog,
         releases: dict[str, int],
-        extra: list[tuple[Resource, Any]],
-    ) -> tuple[list[Resource], int, tuple[int | None, int | None]]:
+        extra: list[tuple[Resource, list[LicensedEntry]]],
+        plan: Query | None,
+        target: ResourceTarget | None,
+    ) -> ResourceRows:
         zh = query.locale == "zh-CN"
         labels = (
             {
@@ -212,17 +285,40 @@ class CatalogSearch:
         extras = [
             dict(
                 item=item.model_dump(mode="json"),
-                terms=[fold(v) for v in (item.name, item.purpose, item.origin) if v],
-                proof=json.dumps(proof),
+                terms=[
+                    fold(v)
+                    for v in (item.name, None if entries else item.purpose, item.origin)
+                    if v
+                ],
+                entries=[dict(**asdict(e), term=fold(e.purpose)) for e in entries],
             )
-            for item, proof in extra
+            for item, entries in extra
             if query.kind in (None, item.kind)
         ]
         services = (
-            await self._installed(owner, operations) if query.kind != "program" else []
+            await self._installed(
+                owner, operations, target is not None and target.kind == "mcp"
+            )
+            if query.kind != "program"
+            else []
         )
         values = dict(
             services=json.dumps(services),
+            units=query.view == "units",
+            entry=target.entry if target else None,
+            version=target.revision if target else None,
+            choices=json.dumps(
+                [
+                    dict(
+                        services=sorted(c.services),
+                        specialties=sorted(c.specialties),
+                        unclassified=c.unclassified,
+                    )
+                    for c in plan.alternatives
+                ]
+                if plan
+                else []
+            ),
             owner=owner,
             term=fold(query.term),
             asset=str(query.asset_id) if query.asset_id else None,
@@ -236,8 +332,10 @@ class CatalogSearch:
             created="本人创建" if zh else "Created by me",
         )
         result = (await self.session.execute(text(statement(query.kind)), values)).one()
-        return (
+        return ResourceRows(
             [Resource.model_validate(item) for item in result.items],
-            result.total,
+            result.sources,
+            result.units,
+            result.skills,
             (result.h1, result.h2),
         )

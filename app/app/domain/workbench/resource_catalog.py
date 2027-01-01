@@ -1,29 +1,73 @@
 """Display rights and continuation are scoped to one personal resource list."""
 
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import Field, model_validator
 
+from app.domain.classification import Filter, IndustryCode, SpecialtyCode
 from app.domain.workbench.resource_history import Strict
 
 Kind = Literal["mcp", "skill", "program"]
 Builtin = Literal["materials", "data"]
 
 
+class UnitKey(Strict):
+    entry: str = Field(min_length=1, max_length=256)
+    revision: int = Field(gt=0, strict=True)
+    definition: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+class ResourceTarget(UnitKey):
+    kind: Kind
+    asset_id: UUID
+
+
+class ResourceEdit(Strict):
+    operation: UUID
+    target: ResourceTarget
+    expected_revision: int = Field(ge=0, strict=True)
+    classification_revision: int = Field(gt=0, strict=True)
+    service_industries: tuple[IndustryCode, ...]
+    specialties: tuple[SpecialtyCode, ...]
+
+
+class Assignment(Strict):
+    operation: UUID
+    revision: int
+    classification_revision: int
+    affiliations: dict[IndustryCode, tuple[SpecialtyCode, ...]]
+    paths: tuple[str, ...]
+
+
+class SpecialtyReceipt(Strict):
+    target: ResourceTarget
+    classification: Assignment
+
+
+class Unit(UnitKey):
+    purpose: str
+    classification: Assignment | None
+
+
 class ResourceSearch(Strict):
+    view: Literal["sources", "units"] = "sources"
+    classification: Filter | None = None
     asset_id: UUID | None = None
-    term: str = Field("", max_length=160)
+    term: str = Field(default="", max_length=160)
     locale: Literal["zh-CN", "en"] = "zh-CN"
     kind: Kind | None = None
-    attention: bool = Field(False, strict=True)
-    page: int = Field(1, ge=1, le=2147483647, strict=True)
-    limit: int = Field(20, ge=1, le=50, strict=True)
-    revision: str | None = Field(None, pattern="^[0-9a-f]{64}$")
+    attention: bool = Field(default=False, strict=True)
+    page: int = Field(default=1, ge=1, le=2147483647, strict=True)
+    limit: int = Field(default=20, ge=1, le=50, strict=True)
+    revision: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
-    def continuation(self):
+    def continuation(self) -> Self:
+        if self.classification and any(c.industry for c in self.classification.choices):
+            raise ValueError("Resources use service industries")
         if self.page > 1 and not self.revision:
             raise ValueError("Continue from an authorized page")
         return self
@@ -60,13 +104,35 @@ class Resource(Strict):
         "missing_contract",
         "no_operations",
     ]
+    unit: Unit | None = Field(default=None, exclude_if=lambda v: v is None)
     attention: bool = False
     has_update: bool = False
     changed_at: datetime | None = None
 
 
+@dataclass(frozen=True)
+class LicensedEntry:
+    entry: str
+    revision: int
+    purpose: str
+    basis: str
+    license: str
+
+
+@dataclass(frozen=True)
+class ResourceRows:
+    items: list[Resource]
+    sources: int
+    units: int
+    skills: int
+    checksum: tuple[int | None, int | None]
+
+
 class PersonalResourcePage(Strict):
     items: list[Resource]
+    source_count: int
+    unit_count: int
+    skill_count: int
     total: int
     revision: str
     checked_at: datetime

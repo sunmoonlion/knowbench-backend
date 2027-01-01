@@ -49,6 +49,13 @@ def test_actual_paths_have_separate_admission_groups():
     for group, method, path in [
         (INTERACTIVE, "POST", "/workbench/turn-requests"),
         (CATALOG, "POST", "/workbench/method-skill-center/resources/search"),
+        (CATALOG, "GET", "/workbench/method-skill-center/resources/specialties"),
+        (INTERACTIVE, "POST", "/workbench/method-skill-center/resources/specialties"),
+        (
+            STATUS,
+            "GET",
+            "/workbench/method-skill-center/resources/specialties/{operation}",
+        ),
         (CONTROL, "POST", "/workbench/tasks/{task_id}/control"),
         (CONTROL, "POST", "/workbench/read-approvals/{approval_id}/withdrawals"),
         (
@@ -136,7 +143,11 @@ async def test_two_generations_of_api_and_runner_with_saturated_workers(monkeypa
     if not value:
         pytest.skip("requires isolated loopback postgres")
     url = make_url(value)
-    assert url.host in {"localhost", "127.0.0.1"} and url.database.endswith("_tests")
+    assert (
+        url.host in {"localhost", "127.0.0.1"}
+        and url.database
+        and url.database.endswith("_tests")
+    )
     config = SimpleNamespace(database_url=url.set(drivername="postgresql+asyncpg"))
     pids = set()
     async with AsyncExitStack() as processes, AsyncExitStack() as active:
