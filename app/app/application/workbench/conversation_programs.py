@@ -3,7 +3,9 @@
 from collections.abc import Mapping, Sequence
 from uuid import UUID
 
+from app.application.classification_replica import Replica
 from app.application.ports.program_choices import ProgramChoices
+from app.application.workbench.resource_catalog import resource_plan
 from app.domain.workbench.conversation_programs import (
     ConversationVersion,
     ProgramDefaultReceipt,
@@ -17,15 +19,16 @@ from app.domain.workbench.conversation_programs import (
 )
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_catalog import index, summary
+from app.domain.workbench.resource_catalog import ResourceQuery
 
 
 async def search(
-    repo: ProgramChoices, owner: str, term: str, page: int
+    repo: ProgramChoices, owner: str, query: ResourceQuery, client: Replica | None
 ) -> ProgramSearch:
-    rows = await repo.search_programs(owner, term.strip(), page)
-    return ProgramSearch(
-        items=tuple(summary(row) for row in rows[:12]), more=len(rows) > 12
+    rows = await repo.search_programs(
+        owner, query, await resource_plan(query.classification, client)
     )
+    return ProgramSearch(items=tuple(rows[:12]), more=len(rows) > 12)
 
 
 async def _review(

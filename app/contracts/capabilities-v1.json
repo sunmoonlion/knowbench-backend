@@ -73,12 +73,6 @@
         "InstallationView"
       ]
     },
-    "GET /workbench/method-skill-center/program-choices": {
-      "request": [],
-      "response": [
-        "ProgramSearch"
-      ]
-    },
     "GET /workbench/method-skill-center/program-controls/{operation}": {
       "request": [],
       "response": [
@@ -395,6 +389,12 @@
       ],
       "response": [
         "HandoffReceipt"
+      ]
+    },
+    "POST /workbench/method-skill-center/program-choices": {
+      "request": [],
+      "response": [
+        "ProgramSearch"
       ]
     },
     "POST /workbench/method-skill-center/program-controls": {
@@ -3110,6 +3110,51 @@
         "calls"
       ],
       "title": "Calls",
+      "type": "object"
+    },
+    "CandidateSource": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "mcp",
+            "skill",
+            "program"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "asset_id": {
+          "format": "uuid",
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "revision": {
+          "exclusiveMinimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entry"
+        }
+      },
+      "required": [
+        "kind",
+        "asset_id",
+        "revision"
+      ],
+      "title": "CandidateSource",
       "type": "object"
     },
     "CliEntrypoint": {
@@ -13887,15 +13932,6 @@
     "ResourceSearch": {
       "additionalProperties": false,
       "properties": {
-        "view": {
-          "default": "sources",
-          "enum": [
-            "sources",
-            "units"
-          ],
-          "title": "View",
-          "type": "string"
-        },
         "classification": {
           "anyOf": [
             {
@@ -13906,6 +13942,45 @@
             }
           ],
           "default": null
+        },
+        "term": {
+          "default": "",
+          "maxLength": 160,
+          "pattern": "^[^\\x00]*$",
+          "title": "Term",
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Page",
+          "type": "integer"
+        },
+        "within": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/CandidateSource"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Within"
+        },
+        "view": {
+          "default": "sources",
+          "enum": [
+            "sources",
+            "units"
+          ],
+          "title": "View",
+          "type": "string"
         },
         "asset_id": {
           "anyOf": [
@@ -13919,12 +13994,6 @@
           ],
           "default": null,
           "title": "Asset Id"
-        },
-        "term": {
-          "default": "",
-          "maxLength": 160,
-          "title": "Term",
-          "type": "string"
         },
         "locale": {
           "default": "zh-CN",
@@ -13956,13 +14025,6 @@
           "default": false,
           "title": "Attention",
           "type": "boolean"
-        },
-        "page": {
-          "default": 1,
-          "maximum": 2147483647,
-          "minimum": 1,
-          "title": "Page",
-          "type": "integer"
         },
         "limit": {
           "default": 20,

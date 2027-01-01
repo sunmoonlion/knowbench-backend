@@ -55,22 +55,39 @@ class Unit(UnitKey):
     classification: Assignment | None
 
 
-class ResourceSearch(Strict):
-    view: Literal["sources", "units"] = "sources"
+class ResourceQuery(Strict):
     classification: Filter | None = None
+    term: str = Field(default="", max_length=160, pattern=r"^[^\x00]*$")
+    page: int = Field(default=1, ge=1, le=2147483647, strict=True)
+
+    @model_validator(mode="after")
+    def services_only(self) -> Self:
+        if self.classification and any(c.industry for c in self.classification.choices):
+            raise ValueError("Resources use service industries")
+        return self
+
+
+class CandidateSource(Strict):
+    kind: Kind
+    asset_id: UUID
+    revision: int = Field(gt=0, strict=True)
+    entry: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+class ResourceSearch(ResourceQuery):
+    within: tuple[CandidateSource, ...] | None = Field(default=None, min_length=1)
+    view: Literal["sources", "units"] = "sources"
     asset_id: UUID | None = None
-    term: str = Field(default="", max_length=160)
     locale: Literal["zh-CN", "en"] = "zh-CN"
     kind: Kind | None = None
     attention: bool = Field(default=False, strict=True)
-    page: int = Field(default=1, ge=1, le=2147483647, strict=True)
     limit: int = Field(default=20, ge=1, le=50, strict=True)
     revision: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
     def continuation(self) -> Self:
-        if self.classification and any(c.industry for c in self.classification.choices):
-            raise ValueError("Resources use service industries")
+        if self.within and self.view != "units":
+            raise ValueError("Only units can be narrowed to candidate revisions")
         if self.page > 1 and not self.revision:
             raise ValueError("Continue from an authorized page")
         return self

@@ -18,7 +18,7 @@ from app.application.workbench.turn_programs import descriptor
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.program_controls import ProgramTarget
-from app.domain.workbench.resource_catalog import ResourceSearch
+from app.domain.workbench.resource_catalog import ResourceQuery, ResourceSearch
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -75,7 +75,9 @@ async def test_runtime_only_program_never_offered_as_a_codex_tool(db):
             )
         ).saved
         assert saved
-        [item] = (await conversation_programs.search(repo, OWNER, "", 1)).items
+        [item] = (
+            await conversation_programs.search(repo, OWNER, ResourceQuery(), None)
+        ).items
         assert item.status == "unavailable"
         selection = dict(item.pin.model_dump(mode="json"), scope="turn")
         with pytest.raises(StaleStateVersion):

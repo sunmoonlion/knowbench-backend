@@ -14,6 +14,7 @@ from app.domain.workbench.resource_catalog import (
     Kind,
     LicensedEntry,
     Resource,
+    ResourceQuery,
     ResourceRows,
     ResourceSearch,
     ResourceTarget,
@@ -101,6 +102,12 @@ CROSS JOIN LATERAL (SELECT
 WHERE a.owner_actor_id=:owner AND a.kind='skill' AND a.status<>'disconnected' AND a.catalog_entry IS NOT NULL
 """
 
+PROGRAM_UNIT = """jsonb_build_object('entry',
+          CASE WHEN jsonb_array_length(coalesce(c->'alternatives','[]'))=0 THEN e->>'path'
+               WHEN e->>'kind'='function' THEN 'function:' || (e->>'name') ELSE e->>'kind' END,
+          'revision',r.version,'basis',r.digest,'purpose',c->>'purpose')"""
+PROGRAM_ENTRIES = """CROSS JOIN LATERAL jsonb_array_elements(jsonb_build_array(c->'entrypoint') || coalesce(c->'alternatives','[]')) t(e)"""
+
 _PROGRAM = f"""
 SELECT jsonb_build_object('kind','program','id',s.source_id,'name',s.name,'version',s.version::text,
  'revision',s.version,'status',state,'purpose',left(coalesce(s.program_contract->>'purpose',''),1000),
@@ -135,12 +142,9 @@ CROSS JOIN LATERAL (
 CROSS JOIN LATERAL (SELECT CASE WHEN s.program_contract IS NULL AND s.withdrawn_at IS NULL AND s.disabled_at IS NULL
       THEN 'missing_contract' ELSE {PROGRAM_STATE} END) v(state)
 LEFT JOIN LATERAL (
-    SELECT jsonb_build_object('entry',
-          CASE WHEN jsonb_array_length(coalesce(c->'alternatives','[]'))=0 THEN e->>'path'
-               WHEN e->>'kind'='function' THEN 'function:' || (e->>'name') ELSE e->>'kind' END,
-          'revision',r.version,'basis',r.digest,'purpose',c->>'purpose') AS unit
+    SELECT {PROGRAM_UNIT} AS unit
     FROM workbench_registry_sources r CROSS JOIN LATERAL (SELECT r.program_contract) x(c)
-    CROSS JOIN LATERAL jsonb_array_elements(jsonb_build_array(c->'entrypoint') || coalesce(c->'alternatives','[]')) t(e)
+    {PROGRAM_ENTRIES}
     WHERE r.owner_actor_id=idx.owner_actor_id AND r.source_id=idx.source_id AND r.kind='script'
       AND c IS NOT NULL AND r.disabled_at IS NULL AND r.withdrawn_at IS NULL AND r.deletion_id IS NULL
 ) u ON true
@@ -155,20 +159,12 @@ SELECT item,terms || coalesce(e->>'term',''),e->>'license',e-'license'-'term'
 """
 
 
-def statement(kind: Kind | None) -> str:
-    parts = [_EXTRA]
-    if kind in (None, "mcp"):
-        parts.append(_MCP)
-    if kind in (None, "skill"):
-        parts.append(_SKILL)
-    if kind in (None, "program"):
-        parts.append(_PROGRAM)
-    union = " UNION ALL ".join(parts)
-    preamble = _CONNECTIONS + "," if kind != "program" else ""
-    # Only the current owner's exact, visible units can join a classification.
-    # Group after matching. A sibling operation cannot supply the second half of a condition.
-    return f"""WITH {preamble} catalog(item,terms,proof,seed) AS NOT MATERIALIZED ({union}),
-    choices AS (
+# References can only narrow the already authorized units. Never trust browser counts.
+MATCHES = """
+    candidates AS MATERIALIZED (
+       SELECT * FROM jsonb_to_recordset(CAST(:within AS jsonb))
+       AS c(kind text, asset_id text, revision int, entry text)
+    ), choices AS (
         SELECT * FROM jsonb_to_recordset(CAST(:choices AS jsonb))
           AS c(services text[],specialties text[],unclassified boolean)
     ), visible AS NOT MATERIALIZED (
@@ -180,6 +176,10 @@ def statement(kind: Kind | None) -> str:
          AND (CAST(:entry AS text) IS NULL OR (seed->>'entry'=:entry AND (seed->>'revision')::int=:version))
          AND (NOT :attention OR (item->>'attention')::boolean)
          AND (NOT :units OR seed IS NOT NULL)
+         AND (CAST(:within AS jsonb) IS NULL OR EXISTS(
+            SELECT FROM candidates b WHERE b.kind=item->>'kind' AND b.asset_id=item->>'id'
+              AND b.revision=(seed->>'revision')::int AND (b.entry IS NULL OR b.entry=seed->>'entry')
+         ))
          AND (:term='' OR EXISTS (SELECT FROM unnest(terms) t WHERE strpos(t,:term)>0)
            OR strpos(lower(seed->>'entry'),:term)>0 OR strpos(lower(seed->>'purpose'),:term)>0)
     ), hits AS NOT MATERIALIZED (
@@ -200,7 +200,58 @@ def statement(kind: Kind | None) -> str:
             WHERE (cardinality(c.services)=0 OR g.key=ANY(c.services))
               AND (cardinality(c.specialties)=0 OR g.value ?| c.specialties)
           ) END))
-    ), summary AS (
+    )"""
+
+
+def match_parameters(
+    owner: str,
+    query: ResourceQuery,
+    plan: Query | None,
+    target: ResourceTarget | None = None,
+) -> dict[str, str | bool | int | None]:
+    choices = json.dumps(
+        [
+            dict(
+                services=sorted(c.services),
+                specialties=sorted(c.specialties),
+                unclassified=c.unclassified,
+            )
+            for c in plan.alternatives
+        ]
+        if plan
+        else []
+    )
+
+    scope = query if isinstance(query, ResourceSearch) else None
+    return dict(
+        owner=owner,
+        choices=choices,
+        within=json.dumps([r.model_dump(mode="json") for r in scope.within])
+        if scope and scope.within
+        else None,
+        term=fold(query.term),
+        units=scope is None or scope.view == "units",
+        asset=str(scope.asset_id) if scope and scope.asset_id else None,
+        attention=scope.attention if scope else False,
+        entry=target.entry if target else None,
+        version=target.revision if target else None,
+    )
+
+
+def statement(kind: Kind | None) -> str:
+    parts = [_EXTRA]
+    if kind in (None, "mcp"):
+        parts.append(_MCP)
+    if kind in (None, "skill"):
+        parts.append(_SKILL)
+    if kind in (None, "program"):
+        parts.append(_PROGRAM)
+    union = " UNION ALL ".join(parts)
+    preamble = _CONNECTIONS + "," if kind != "program" else ""
+    # Only the current owner's exact, visible units can join a classification.
+    # Group after matching. A sibling operation cannot supply the second half of a condition.
+    return f"""WITH {preamble} catalog(item,terms,proof,seed) AS NOT MATERIALIZED ({union}),
+    {MATCHES}, summary AS (
        SELECT count(DISTINCT (item->>'kind',item->>'id')) sources,count(u) units,
           count(u) FILTER(WHERE item->>'kind'='skill') skills,
           bit_xor(hashtextextended(row(item,proof,u)::text,17)) h1,
@@ -311,25 +362,7 @@ class CatalogSearch(ResourceSpecialties):
         )
         values = dict(
             services=json.dumps(services),
-            units=query.view == "units",
-            entry=target.entry if target else None,
-            version=target.revision if target else None,
-            choices=json.dumps(
-                [
-                    dict(
-                        services=sorted(c.services),
-                        specialties=sorted(c.specialties),
-                        unclassified=c.unclassified,
-                    )
-                    for c in plan.alternatives
-                ]
-                if plan
-                else []
-            ),
-            owner=owner,
-            term=fold(query.term),
-            asset=str(query.asset_id) if query.asset_id else None,
-            attention=query.attention,
+            **match_parameters(owner, query, plan, target),
             size=None if detail else query.limit,
             offset=(query.page - 1) * query.limit,
             extra=json.dumps(extras),

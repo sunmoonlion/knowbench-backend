@@ -18,12 +18,19 @@ class CatalogEntry(RegisteredSource):
 
 
 def summary(
-    row: CatalogEntry, *, expected: ConversationVersion | None = None
+    row: CatalogEntry,
+    *,
+    expected: ConversationVersion | None = None,
+    matched: set[str] | None = None,
 ) -> ProgramSummary:
     contract = row.program_contract
     if contract is None:
         raise ValueError("No program interface for this version")
     entries = contract.entries()
+    if matched is not None:
+        entries = {k: v for k, v in entries.items() if k in matched}
+        if not entries:
+            raise ValueError("No matching entry in this version")
     key = expected.entry_key if expected else None
     valid = key in entries if contract.alternatives else key is None
     current = ConversationVersion(
@@ -49,7 +56,9 @@ def summary(
         pin=expected or current,
         name=row.name,
         purpose=contract.purpose,
-        entry=entries[key].kind if key in entries else contract.entrypoint.kind,
+        entry=entries[key].kind
+        if key in entries
+        else next(iter(entries.values())).kind,
         entries=tuple(entries) if contract.alternatives else (),
         status=status,
     )

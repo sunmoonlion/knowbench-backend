@@ -3,6 +3,7 @@
 import runpy
 from copy import deepcopy
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from alembic.migration import MigrationContext
@@ -29,6 +30,7 @@ from app.application.workbench.source_tasks import preview, submit
 from app.domain.workbench.errors import IdempotencyConflict, StaleStateVersion
 from app.domain.workbench.program_execution import program_input
 from app.domain.workbench.registry_sources import ProgramContract
+from app.domain.workbench.resource_catalog import ResourceQuery
 from app.domain.workbench.source_tasks import (
     InvalidTrialInput,
     TrialApproval,
@@ -98,7 +100,7 @@ async def test_one_choice_and_one_approval_cannot_be_reused_for_another_entry(db
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        [item] = (await search(repo, OWNER, "", 1)).items
+        [item] = (await search(repo, OWNER, ResourceQuery(), None)).items
         assert item.entries == ("script_file", "cli", "function:fulfillment")
         assert item.pin.entry_key is None
         for key in (None, "function:other", "fulfillment.py", *item.entries):
@@ -129,7 +131,7 @@ async def test_one_choice_and_one_approval_cannot_be_reused_for_another_entry(db
         row = await history(repo, OWNER, trial_target(req), trial_id=req.trial_id)
         assert row and str(row.task_id) == tid
         assert row.entry == "function" and row.entry_key == fn.entry_key
-        record = await detail(repo, OWNER, tid)
+        record = await detail(repo, OWNER, UUID(tid))
         assert record.action == fn.entry_key
 
         def downgrade(s):

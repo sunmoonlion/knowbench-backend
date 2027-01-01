@@ -5,17 +5,20 @@ from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 from uuid import UUID
 
+from app.domain.classification import Query
 from app.domain.workbench.capabilities import DiscoverySettings
 from app.domain.workbench.conversation_programs import (
     ConversationVersion,
     ProgramDefaultReceipt,
     ProgramDefaults,
+    ProgramSummary,
     SaveProgramDefaults,
 )
 from app.domain.workbench.method_capabilities import ProgramPin
 from app.domain.workbench.program_catalog import CatalogEntry
 from app.domain.workbench.program_controls import ProgramControlRecord, ProgramTarget
 from app.domain.workbench.program_references import StoredReference
+from app.domain.workbench.resource_catalog import ResourceQuery
 
 
 class ProgramChoices(Protocol):
@@ -24,8 +27,8 @@ class ProgramChoices(Protocol):
     ) -> AbstractAsyncContextManager[None]: ...
 
     async def search_programs(
-        self, owner: str, term: str, page: int
-    ) -> Sequence[CatalogEntry]: ...
+        self, owner: str, query: ResourceQuery, plan: Query | None
+    ) -> Sequence[ProgramSummary]: ...
 
     async def chosen_programs(
         self, owner: str, pins: Sequence[ConversationVersion], *, lock: bool = False

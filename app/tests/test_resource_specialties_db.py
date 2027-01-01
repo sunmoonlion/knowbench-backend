@@ -162,6 +162,31 @@ async def test_only_one_operation_supplies_the_service_and_topic(db):
         assert original.status_code == 200, original.text
         assert original.json()["classification"]["paths"] == ["Bank / Loans"]
         assert (await http.post(OPTIONS, json=b)).status_code == 200
+        # Conversation filters narrow visible references before counting, without selecting.
+        scoped = dict(view="units", **filters(specialties=[LOAN, STUDY]))
+        ref = dict(
+            kind="mcp",
+            asset_id=fetch["id"],
+            revision=fetch["unit"]["revision"],
+            entry=fetch["unit"]["entry"],
+        )
+        inside = await http.post(SEARCH, json={**scoped, "within": [ref, ref]})
+        assert inside.status_code == 200, inside.text
+        [one] = inside.json()["items"]
+        assert one["unit"]["entry"] == ref["entry"] and inside.json()["unit_count"] == 1
+        for patch in [
+            dict(revision=fetch["unit"]["revision"] + 1),
+            dict(asset_id=str(uuid4())),
+            dict(entry="absent"),
+            dict(kind="program"),
+        ]:
+            hidden = await http.post(
+                SEARCH, json={**scoped, "within": [{**ref, **patch}]}
+            )
+            assert hidden.json()["total"] == 0 and not hidden.json()["source_count"]
+        assert (
+            await http.post(SEARCH, json={**scoped, "within": []})
+        ).status_code == 422
         detail = f"{ROOT}/installations/connection"
         pin = dict(asset_id=account["id"], revision=account["revision"])
         opened = await http.get(detail, params=pin)
@@ -331,6 +356,37 @@ async def test_program_entry_and_whole_skill_share_one_filter_without_changing_v
                 for r in current
                 if r["kind"] == "program" and r["unit"]["revision"] == v["version"]
             }
+        choices = f"{ROOT}/program-choices"
+        assert (await http.get(choices)).status_code == 405
+        legacy = await http.post(
+            choices, params={"term": "Reader", "page": "2"}, json={}
+        )
+        assert legacy.status_code == 422
+        query = await http.post(
+            choices, json={"term": "Reader", **filters(specialties=[LOAN, STUDY])}
+        )
+        assert query.status_code == 200, query.text
+        [hit] = query.json()["items"]
+        assert hit["pin"]["version"] == 1
+        assert hit["entries"] == [first["unit"]["entry"]]
+        assert "print(1)" not in query.text
+        none = await http.post(
+            choices, json=filters(services=[BANK], specialties=[STUDY])
+        )
+        assert none.json() == {"items": [], "more": False}
+        technical_program = await http.post(
+            choices, json={"term": "extract tables", **filters(unclassified=True)}
+        )
+        [technical_hit] = technical_program.json()["items"]
+        assert technical_hit["pin"]["version"] == 2
+        assert "entries" not in technical_hit
+        stale = await http.post(
+            choices,
+            json={
+                "classification": dict(revision=2, choices=[dict(specialties=[LOAN])])
+            },
+        )
+        assert stale.status_code == 409
         matching = await page(**filters(specialties=[LOAN, STUDY]))
         assert (matching["total"], matching["skill_count"]) == (2, 1)
         # The current program's purpose must not bring in a different entry from v1.

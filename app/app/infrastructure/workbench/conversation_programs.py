@@ -7,13 +7,22 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.classification import Query
 from app.domain.workbench.conversation_programs import (
     ConversationVersion,
     ProgramDefaultReceipt,
     ProgramDefaults,
+    ProgramSummary,
     SaveProgramDefaults,
 )
 from app.domain.workbench.program_catalog import CatalogEntry, index, summary
+from app.domain.workbench.resource_catalog import ResourceQuery
+from app.infrastructure.workbench.catalog_search import (
+    MATCHES,
+    PROGRAM_ENTRIES,
+    PROGRAM_UNIT,
+    match_parameters,
+)
 from app.infrastructure.workbench.program_controls import PROGRAM_STATE
 from app.infrastructure.workbench.program_recommendations import VALID_CONTENT
 
@@ -96,20 +105,34 @@ class ConversationPrograms:
     session: AsyncSession
 
     async def search_programs(
-        self, owner: str, term: str, page: int
-    ) -> list[CatalogEntry]:
+        self, owner: str, query: ResourceQuery, plan: Query | None
+    ) -> list[ProgramSummary]:
+        # Choose a version only after matching its entries. Sibling entries must stay hidden.
         rows = await self.session.execute(
             text(f"""
-                SELECT {_SUMMARY} FROM workbench_registry_sources s
-                WHERE s.owner_actor_id=:owner AND s.kind='script'
-                  AND s.program_contract IS NOT NULL AND s.deletion_id IS NULL
-                  AND (strpos(lower(s.name),lower(:term))>0 OR
-                       strpos(lower(s.program_contract->>'purpose'),lower(:term))>0)
-                ORDER BY s.name,s.source_id,s.version DESC LIMIT 13 OFFSET :offset
+              WITH catalog(item,terms,proof,seed) AS NOT MATERIALIZED (
+                SELECT jsonb_build_object('kind','program','id',r.source_id,'revision',r.version),
+                       ARRAY[lower(r.name)], NULL::text,{PROGRAM_UNIT}
+                FROM workbench_registry_sources r CROSS JOIN LATERAL (SELECT r.program_contract) x(c)
+                {PROGRAM_ENTRIES}
+                WHERE r.owner_actor_id=:owner AND r.kind='script' AND c IS NOT NULL AND r.deletion_id IS NULL
+              ), {MATCHES}, versions AS (
+                SELECT (item->>'id')::uuid AS source_id,(item->>'revision')::int AS version,
+                       array_agg(u->>'entry') matched FROM hits GROUP BY 1,2
+              )
+              SELECT {_SUMMARY},v.matched
+              FROM workbench_registry_sources s JOIN versions v USING(source_id,version)
+              WHERE s.owner_actor_id=:owner AND s.kind='script'
+              ORDER BY s.name,s.source_id,s.version DESC LIMIT 13 OFFSET :offset
             """),
-            dict(owner=owner, term=term, offset=12 * (page - 1)),
+            {**match_parameters(owner, query, plan), "offset": 12 * (query.page - 1)},
         )
-        return [CatalogEntry.model_validate(row) for row in rows.mappings()]
+        result: list[ProgramSummary] = []
+        for row in rows.mappings():
+            values = dict(row)
+            matched = set(values.pop("matched"))
+            result.append(summary(CatalogEntry.model_validate(values), matched=matched))
+        return result
 
     async def chosen_programs(
         self, owner: str, pins: Sequence[ConversationVersion], *, lock: bool = False

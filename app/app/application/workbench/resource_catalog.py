@@ -10,7 +10,7 @@ from uuid import UUID
 from app.application.classification_replica import Pending, Replica
 from app.application.errors.exceptions import AppException, ServiceUnavailableError
 from app.application.workbench.platform_programs import Edition, published
-from app.domain.classification import Catalog, Query, Selection
+from app.domain.classification import Catalog, Filter, Query, Selection
 from app.domain.specialty_display import affiliation_paths
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
@@ -178,6 +178,20 @@ async def program_versions(
     ]
 
 
+async def resource_plan(
+    criterion: Filter | None, client: Replica | None
+) -> Query | None:
+    if not criterion:
+        return None
+    catalog = await current_catalog(client)
+    if catalog.revision != criterion.revision:
+        raise StaleStateVersion("Check the current classification")
+    try:
+        return catalog.plan(criterion.choices)
+    except ValueError as exc:
+        raise WorkbenchError("Check service industry and specialty") from exc
+
+
 async def search(
     svc: Capabilities,
     owner: str,
@@ -186,15 +200,7 @@ async def search(
     *,
     target: ResourceTarget | None = None,
 ) -> PersonalResourcePage:
-    plan = None
-    if query.classification:
-        catalog = await current_catalog(client)
-        if catalog.revision != query.classification.revision:
-            raise StaleStateVersion("Check the current classification")
-        try:
-            plan = catalog.plan(query.classification.choices)
-        except ValueError as exc:
-            raise WorkbenchError("Check service industry and specialty") from exc
+    plan = await resource_plan(query.classification, client)
     editions = {}
     if query.kind in (None, "program"):
         editions = await published(

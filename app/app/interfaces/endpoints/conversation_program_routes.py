@@ -3,9 +3,11 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
+from app.application.classification_replica import Replica
 from app.application.workbench import conversation_programs as programs
+from app.application.workbench.capabilities import Capabilities
 from app.domain.security import Principal
 from app.domain.workbench.conversation_programs import (
     ProgramDefaultReceipt,
@@ -14,6 +16,8 @@ from app.domain.workbench.conversation_programs import (
     SaveProgramDefaults,
 )
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.resource_catalog import ResourceQuery
+from app.infrastructure.external.classification_sync import classification_client
 from app.interfaces.endpoints.capability_dependencies import service
 from app.interfaces.endpoints.workbench_routes import _actor, _http
 from app.interfaces.http.middleware.auth import get_web_current_user
@@ -29,15 +33,21 @@ def owner(response: Response, user: Principal = Depends(get_web_current_user)):
 Actor = Annotated[str, Depends(owner)]
 
 
-@router.get("/program-choices")
+@router.post("/program-choices")
 async def choices(
+    request: Request,
     actor: Actor,
-    term: str = Query("", max_length=160, pattern=r"^[^\x00]*$"),
-    page: int = Query(1, ge=1, le=2147483647),
-    svc=Depends(service),
+    body: ResourceQuery,
+    svc: Capabilities = Depends(service),
+    replica: Replica | None = Depends(classification_client),
 ) -> ProgramSearch:
-    """Search the author's versions by title or purpose without exposing source code."""
-    return await programs.search(svc.repo, actor, term, page)
+    """Chat, work and their defaults choose matching entries in the author's versions."""
+    if request.query_params:
+        raise HTTPException(422, "unexpected_query_parameters")
+    try:
+        return await programs.search(svc.repo, actor, body, replica)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.get("/program-defaults")

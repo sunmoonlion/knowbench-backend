@@ -14,6 +14,7 @@ from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
 
 from app.domain.workbench.capabilities import SelectionPut
+from app.domain.workbench.resource_catalog import ResourceQuery
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.http.middleware.auth import get_web_current_user
 
@@ -34,7 +35,7 @@ async def test_turn_choice_consumed_once_at_ack_and_never_by_late_event(db):
         svc = service(repo)
         svc.script_executor = Executor()
         svc.operations.script_tariff = TARIFF
-        a, b = (await search(repo, OWNER, "", 1)).items
+        a, b = (await search(repo, OWNER, ResourceQuery(), None)).items
         choices = [
             dict(item.pin.model_dump(mode="json"), scope=scope)
             for item, scope in [(a, "turn"), (b, "session")]
@@ -121,13 +122,18 @@ async def test_chat_work_choices_and_recovery(db):
             assert res.status_code == 200, res.text
             return res.json()
 
+        async def choices(term=""):
+            result = await http.post(CHOICES, json={"term": term})
+            assert result.status_code == 200, result.text
+            return result.json()
+
         def endpoint(sid):
             return f"/api/workbench/sessions/{sid}/capabilities"
 
         assert (await read(DEFAULTS)) == {"revision": 0, "chat": [], "work": []}
-        assert (await read(CHOICES + "?term=not-found")) == {"items": [], "more": False}
-        result = await read(CHOICES + "?term=履约")
-        assert result == await read(CHOICES + "?term=TYPED")
+        assert (await choices("not-found")) == {"items": [], "more": False}
+        result = await choices("履约")
+        assert result == await choices("TYPED")
         assert "content" not in str(result) and "input_schema" not in str(result)
         latest, first = result["items"]
         one, two = first["pin"], latest["pin"]
@@ -246,7 +252,7 @@ async def test_chat_work_choices_and_recovery(db):
             )
         ).status_code == 409
         app.dependency_overrides[get_web_current_user] = lambda: principal(OTHER)
-        assert not (await read(CHOICES))["items"]
+        assert not (await choices())["items"]
         assert (await http.get(receipt)).status_code == 404
         assert (await http.put(DEFAULTS, json=command)).status_code == 404
         assert (await http.get(url)).status_code == 404

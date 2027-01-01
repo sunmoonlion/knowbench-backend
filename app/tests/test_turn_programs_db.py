@@ -18,6 +18,7 @@ from app.application.workbench.source_tasks import drive_script
 from app.domain.workbench.capabilities import SelectionPut
 from app.domain.workbench.capability_contract import Call
 from app.domain.workbench.registry_sources import SourceDraft
+from app.domain.workbench.resource_catalog import ResourceQuery
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -50,7 +51,7 @@ async def program(db, scene, *, with_skill=False):
                     ),
                 ),
             )
-        pick = (await search(repo, OWNER, "", 1)).items[0]
+        pick = (await search(repo, OWNER, ResourceQuery(), None)).items[0]
         revisions = {}
         if with_skill:
             from test_skill_imports_db import decision, request
