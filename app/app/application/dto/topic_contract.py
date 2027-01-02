@@ -16,6 +16,8 @@ Kind = Literal[
     "duty",
     "connection",
     "material",
+    "contribution",
+    "delivery",
     "authorization",
     "method",
     "shop",
@@ -35,4 +37,6 @@ class Item(Strict):
 class Preview(Strict):
     proof: Visit
     item: Item | None
+    holding_id: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
+    delivery_event: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")

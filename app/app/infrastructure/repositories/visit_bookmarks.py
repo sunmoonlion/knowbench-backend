@@ -5,13 +5,17 @@ import hashlib
 import re
 import time
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import Field, ValidationError, model_validator
 from redis.exceptions import RedisError
 
-from app.application.dto.visit_contract import PURPOSE, Section, Strict, Visit
-from app.application.errors.exceptions import NotFoundError, ServiceUnavailableError
+from app.application.dto.visit_contract import LIFETIME, PURPOSE, Section, Strict, Visit
+from app.application.errors.exceptions import (
+    AppException,
+    NotFoundError,
+    ServiceUnavailableError,
+)
 from app.infrastructure.repositories.visit_position import PAGES, SELECTORS
 from app.infrastructure.storage.redis import get_redis
 
@@ -42,12 +46,12 @@ class Bookmark(Strict):
     ref: UUID
     expires: int
 
-    def proof(self, source) -> Visit:
+    def proof(self) -> Visit:
         return Visit(
             ref=self.ref,
             section=self.request.section,
             purpose=PURPOSE[self.request.section],
-            source=source,
+            source="knowbench",
             expires=self.expires,
             fingerprint=hashlib.sha256(
                 self.model_dump_json(exclude_none=True).encode()
@@ -55,25 +59,69 @@ class Bookmark(Strict):
         )
 
 
-def prefix(actor: UUID | None, epoch: int | None):
+def prefix(actor: UUID | None, epoch: int | None) -> str:
     if not actor or not epoch:
         raise NotFoundError()
     return f"knowbench:bookmark:v1:{actor}:{epoch}:"
 
 
-async def load(key: str, ref: UUID) -> Bookmark:
-    store = get_redis().client
+async def operation(key: str, number: UUID) -> Bookmark:
     try:
-        op = await store.get(key + str(ref))
-        raw = await store.get(key + "request:" + op) if op else None
+        raw = await get_redis().client.get(key + "request:" + str(number))
+        if not raw:
+            raise NotFoundError()
+        bookmark = Bookmark.model_validate_json(raw)
     except RedisError:
         raise ServiceUnavailableError() from None
-    if not raw:
-        raise NotFoundError()
-    try:
-        bookmark = Bookmark.model_validate_json(raw)
     except ValidationError:
         raise NotFoundError() from None
-    if bookmark.ref != ref or bookmark.expires <= time.time():
+    if bookmark.request.operation_id != number or bookmark.expires <= time.time():
+        raise NotFoundError()
+    return bookmark
+
+
+async def reserve(key: str, body: OpenVisit, revision: str) -> tuple[Bookmark, bool]:
+    """Only the first reservation can request a new registration."""
+    store = get_redis().client
+    number = body.operation_id
+    bookmark = Bookmark(
+        request=body,
+        revision=revision,
+        ref=uuid4(),
+        expires=int(time.time()) + LIFETIME,
+    )
+    try:
+        created = await store.set(
+            key + "request:" + str(number),
+            bookmark.model_dump_json(),
+            ex=LIFETIME,
+            nx=True,
+        )
+        if not created:
+            original = await operation(key, number)
+            if original.request != body:
+                raise AppException("visit_conflict", 409)
+            return original, False
+        if not await store.set(
+            key + str(bookmark.ref), str(number), ex=LIFETIME, nx=True
+        ):
+            raise ServiceUnavailableError()
+    except RedisError:
+        raise ServiceUnavailableError() from None
+    return bookmark, True
+
+
+async def load(key: str, ref: UUID) -> Bookmark:
+    try:
+        raw = await get_redis().client.get(key + str(ref))
+        if not raw:
+            raise NotFoundError()
+        number = UUID(raw)
+    except RedisError:
+        raise ServiceUnavailableError() from None
+    except ValueError:
+        raise NotFoundError() from None
+    bookmark = await operation(key, number)
+    if bookmark.ref != ref:
         raise NotFoundError()
     return bookmark

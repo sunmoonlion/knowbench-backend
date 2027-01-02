@@ -36,7 +36,7 @@ async def test_preview_checks_owner_epoch_section_and_revision(monkeypatch):
     monkeypatch.setattr(endpoint, "load", load)
     monkeypatch.setattr(endpoint, "inspect_position", inspect_position)
     result = await endpoint.preview(ref, user)
-    assert not result.item and result.proof == entry.proof("knowbench")
+    assert not result.item and result.proof == entry.proof()
     assert str(request.tab_draft) not in result.model_dump_json()
     with pytest.raises(NotFoundError):
         await endpoint.preview(ref, None)

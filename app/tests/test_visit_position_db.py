@@ -202,13 +202,13 @@ def test_empty_draft_keeps_visit_fingerprint_and_draft_marker_is_local():
         expires=int(time.time()) + 1800,
     )
     original = receipt.model_dump_json(exclude={"request": {"tab_draft"}})
-    proof = receipt.proof("knowbench")
+    proof = receipt.proof()
     assert proof.fingerprint == hashlib.sha256(original.encode()).hexdigest()
     nonce = uuid4()
     other = receipt.model_copy(
         update={"request": receipt.request.model_copy(update={"tab_draft": nonce})}
     )
-    changed = other.proof("knowbench")
+    changed = other.proof()
     assert changed.fingerprint != proof.fingerprint
     assert str(nonce) not in changed.model_dump_json()
 

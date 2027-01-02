@@ -33,7 +33,7 @@ async def preview(ref: UUID, user: OwnerBinding) -> Preview:
     if entry.revision != current.revision:
         raise ConcurrencyConflictError("Original item changed", "topic_changed")
     return Preview(
-        proof=entry.proof("knowbench"),
+        proof=entry.proof(),
         item=current.item,
         revision=sha256(current.revision.encode()).hexdigest(),
     )
