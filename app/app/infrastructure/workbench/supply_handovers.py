@@ -310,6 +310,26 @@ class SupplyHandovers:
             },
         )
 
+    async def resolution_target(
+        self, owner: str, resolution_id: str
+    ) -> tuple[str, str, str] | None:
+        rows = (
+            await self.session.execute(
+                text(f"""
+                SELECT t.id, r.grant_ref, r.consumer
+                FROM workbench_task_resolution r JOIN workbench_tasks t ON t.id=r.task_id
+                WHERE r.resolution_id=:key AND t.owner_actor_id=:owner
+                    AND r.grant_ref IS NOT NULL AND NOT {hidden_task("t")}
+                LIMIT 2
+            """),
+                dict(owner=owner, key=resolution_id),
+            )
+        ).all()
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        return str(row.id), row.grant_ref, row.consumer
+
     async def get_task_resolution(
         self, task_id: str, *, for_update: bool = False
     ) -> dict[str, Any] | None:

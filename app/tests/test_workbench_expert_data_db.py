@@ -91,6 +91,7 @@ def key(year: str, subject: str = "600519.SH") -> dict[str, Any]:
 
 def candidate(year: str, basis: str = "public") -> dict[str, Any]:
     return {
+        "finding": {"state": "satisfied", "mode": "fixed", "reason": "display"},
         "material_id": f"m-{year}",
         "basis": basis,
         "version_no": 1,
@@ -141,7 +142,7 @@ class FakeKnowbase:
 
     def _revise(self, fetched: bool = False) -> dict[str, Any]:
         latest = {
-            "resolution_id": "res-1",
+            "resolution_id": "e5846551-90ff-48dc-8b32-9fa683b4966e",
             "revision": len(self.revisions) + 1,
             "consumer": f"expert:{KNOWBOT}@1",
             "contract_version": "data-request/v1",
@@ -1392,7 +1393,7 @@ async def test_uploaded_then_rechecked_with_the_users_own_token(
         assert done.status_code == 200, done.text
         assert done.json()["status"] == "rechecked"
         assert [c for c in kb.calls if c[0] == "refresh_mine"] == [
-            ("refresh_mine", "res-1")
+            ("refresh_mine", "e5846551-90ff-48dc-8b32-9fa683b4966e")
         ]
         shown = (await http.get(f"/api/workbench/tasks/{task_id}/data")).json()
         assert [i["status"] for i in shown["requests"][0]["items"]] == [
@@ -1857,3 +1858,37 @@ def test_per_need_status_tracks_key_across_expanded_and_missing_rows():
         "missing",
         "resolved",
     ]
+
+
+async def test_changed_evidence_after_ready_never_grants_the_other_item(
+    make_client, db, world
+):
+    await known(db)
+    async with make_client(A) as http:
+        task, _, _ = await asked(http, db, world, "verify-before-grant")
+        path = f"/api/workbench/tasks/{task}/data"
+        listed = (await http.get(path)).json()
+        kb = world["kb"]
+        granted = [call for call in kb.calls if call[0] == "run_grant"]
+        confirm, refresh = kb.confirm, kb.refresh
+
+        async def ready(*args, **kwargs):
+            answer = await confirm(*args, **kwargs)
+            for branch in answer["branches"]:
+                branch["branch"] = "ready"
+            return answer
+
+        async def revoked(*args, **kwargs):
+            response = await refresh(*args, **kwargs)
+            response["items"][0].update(
+                status="unverified", reason="access_changed", chosen=[]
+            )
+            return response
+
+        kb.confirm, kb.refresh = ready, revoked
+        result = await http.post(
+            path + "-requests/confirm", json={"view_digest": listed["view_digest"]}
+        )
+        assert result.status_code == 422, result.text
+        assert not world["supply"].submitted
+        assert [call for call in kb.calls if call[0] == "run_grant"] == granted

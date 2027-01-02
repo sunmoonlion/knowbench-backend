@@ -34,8 +34,9 @@ from typing import Any, Protocol, TypeGuard
 from pydantic import TypeAdapter, ValidationError
 
 from app.application.ports.workbench import WorkbenchStore, WorkbenchStores
+from app.domain.edition_request import Reviewed, offered
 from app.domain.workbench.capabilities import digest
-from app.domain.workbench.data_plan import Plan, gap, item_ref, plan
+from app.domain.workbench.data_plan import Plan, gap, item_ref, plan, reviewable
 from app.domain.workbench.data_request import (
     AnyDataRequest,
     DataRequest,
@@ -110,7 +111,7 @@ class KnowbaseData(Protocol):
         self,
         user_token: str,
         *,
-        process: str,
+        reviewed: Reviewed,
         ref: str,
         items: list[dict[str, Any]],
         ttl_seconds: int | None = None,
@@ -246,10 +247,7 @@ class ExpertData:
                 item_ref(i): pick
                 for i in entries
                 if (pick := (picks or {}).get(item_ref(i)))
-                and any(
-                    all(c.get(k) == v for k, v in pick.items())
-                    for c in [*(i.get("chosen") or []), *(i.get("candidates") or [])]
-                )
+                and offered(i["status"], i["chosen"], i["candidates"], pick)
             }
             async with repo.transaction():
                 await repo.update_task_resolution(
@@ -314,7 +312,9 @@ class ExpertData:
                     ],
                 )
                 # 齐的先签、先钉：等数据的时候已经能读的照样能读
-                pins = await self._sign_ready(repo, task_id, token, row, draft)
+                pins = await self._sign_ready(
+                    repo, task_id, token, row, draft, int(latest["revision"])
+                )
                 detail["requests"] = _mark(detail, ids, "supplying")
                 detail["phase"] = {"requests": sorted(ids)}
                 detail["waiting_for"] = [c["label"] for c in draft.confirm]
@@ -349,7 +349,11 @@ class ExpertData:
                 dropped=dropped or [],
                 after_supply=True,
             )
-        pins = await self._sign_ready(repo, task_id, token, row, draft)
+            if draft.problems:
+                raise DataChoiceInvalid("; ".join(draft.problems))
+        pins = await self._sign_ready(
+            repo, task_id, token, row, draft, int(latest["revision"])
+        )
         from app.application.workbench.ledger import Ledger
 
         detail["requests"] = _mark(detail, ids, "done")
@@ -432,7 +436,16 @@ class ExpertData:
             keys = {n.key for n in requested}
             needs += requested
             out[str(request["id"])] = [
-                {**entry, "ref": item_ref(entry), "upload_ref": links.get(str(index))}
+                {
+                    **entry,
+                    "ref": item_ref(entry),
+                    "upload_ref": links.get(str(index)),
+                    "verification": (
+                        f"{row['resolution_id']}.{latest['revision']}.{index}"
+                        if reviewable(entry)
+                        else None
+                    ),
+                }
                 for index, entry in enumerate(latest["items"])
                 if entry["need_key"] in keys
             ]
@@ -547,25 +560,22 @@ class ExpertData:
         token: str,
         row: dict[str, Any],
         draft: Plan,
+        revision: int,
     ) -> list[dict[str, Any]]:
         """已经齐的、还没钉的：本人签一条追加的授权。"""
         pins = await new_pins(repo, task_id, draft.pins)
         if not pins:
             return []
-        grant_id = await self._grant_by_user(
-            token, str(row["grant_ref"]), Plan(pins=pins)
-        )
-        return _with_grant(pins, grant_id)
-
-    async def _grant_by_user(self, token: str, ref: str, draft: Plan) -> str:
         grant = await self.knowbase.run_grant(
             token,
-            process="delegation",
-            ref=ref,
-            items=draft.grant_items,
+            ref=str(row["grant_ref"]),
+            items=Plan(pins=pins).grant_items,
+            reviewed=Reviewed(
+                resolution_id=uuid.UUID(str(row["resolution_id"])), revision=revision
+            ),
             ttl_seconds=GRANT_TTL_SECONDS,
         )
-        return str(grant["grant_id"])
+        return _with_grant(pins, str(grant["grant_id"]))
 
 
 # —— 会话（0048 第五节）——
@@ -880,6 +890,7 @@ def _asked_need(asked: dict[str, Any], number: int, n: int) -> AnyDataRequest:
         return DataRequest.model_validate(
             {
                 "key": f"req{number}_{n}",
+                "selection": asked.get("selection"),
                 "name": (reason or str(asked.get("doc_type")))[:80],
                 **({"subject": asked["subject"]} if asked.get("subject") else {}),
                 "doc_type": asked.get("doc_type"),
@@ -917,6 +928,7 @@ def _asked_facts(asked: dict[str, Any], number: int, n: int) -> FactRequest:
             {
                 "kind": "facts",
                 "key": f"req{number}_{n}",
+                "selection": asked.get("selection"),
                 "name": (reason or "要哪些数")[:80],
                 "subject": asked.get("subject"),
                 "start": period.get("start"),

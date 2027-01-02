@@ -238,6 +238,7 @@
             "required": true,
             "max_count": 1,
             "min_count": 1,
+            "selection": null,
             "description": "最近一年的年报",
             "source_query": null,
             "classification_revision": null
@@ -274,6 +275,7 @@
             "required": false,
             "max_count": 1,
             "min_count": 1,
+            "selection": null,
             "description": "上一年比较",
             "source_query": null,
             "classification_revision": null
@@ -291,6 +293,11 @@
             "status": "resolved",
             "chosen": [
               {
+                "finding": {
+                  "state": "satisfied",
+                  "mode": "fixed",
+                  "reason": "display"
+                },
                 "material_id": "m-2025",
                 "basis": "public",
                 "version_no": 1,
@@ -309,7 +316,8 @@
             "candidates": [],
             "reason": null,
             "ref": "req1_1:9e0c5fab7a1f",
-            "upload_ref": null
+            "upload_ref": null,
+            "verification": "e52bc48b-549d-5f39-891a-c87d1866e6cf.2.0"
           },
           {
             "need_key": "req1_2",
@@ -325,6 +333,7 @@
             "reason": null,
             "ref": "req1_2:0be8f8435503",
             "upload_ref": "6c8bc7edc665bbe6b5d76c00a85558657ff8d620a91364c2a81abf6901c60df2",
+            "verification": null,
             "prematch": {
               "ref": "req1_2:0be8f8435503",
               "status": "available",
@@ -356,6 +365,6 @@
         "basis": "frozen_binding"
       }
     ],
-    "view_digest": "05acc2ae978fa4a3dcf1ba5e2c9f57f9d3f13029b909d4685735a69356ad0e0c"
+    "view_digest": "bbf393b32dfe7f9d60e1caf0d6d4c406893ef44ef9316beaeec32537c85265ae"
   }
 }

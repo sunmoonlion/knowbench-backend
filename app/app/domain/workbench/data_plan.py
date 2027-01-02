@@ -20,10 +20,11 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.domain.edition_request import offered
 from app.domain.workbench.data_request import AnyDataRequest
 from app.domain.workbench.knowbots import FrozenBinding
 
@@ -33,6 +34,8 @@ PUBLIC_OWNER = "public:disclosure"
 MAX_PINS = 200
 
 _REASONS = {
+    "awaiting_reading": "已有原件，请查看该版加工进度",
+    "unverified": "选版依据待核，请查看核验依据",
     "not_shown": "在 knowbase 里还没放开给 knowbench",
     "not_collectable": "当前条件下不能补采",
     "unusable": "这份资料不能用（已禁用或许可不允许）",
@@ -40,6 +43,15 @@ _REASONS = {
     "waiting": "采集状态尚未核实，请重新核对采单",
     "to_confirm": "暂不能补采",
 }
+
+
+def reviewable(entry: Mapping[str, object]) -> bool:
+    return entry.get("status") in (
+        "resolved",
+        "ambiguous",
+        "unverified",
+        "awaiting_reading",
+    ) and entry.get("reason") not in ("access_changed", "reading_changed")
 
 
 def gap(item: str, required: bool) -> dict[str, Any]:
@@ -125,9 +137,19 @@ def plan(
             out.gaps.append(gap(f"{label}：你没要", need.required))
             continue
         status = str(item.get("status"))
-        chosen = _chosen(item, picks.get(ref))
+        chosen = offered(
+            status,
+            item.get("chosen") or [],
+            item.get("candidates") or [],
+            picks.get(ref),
+        )
         if chosen is None:
-            out.problems.append(f"{label}：换选的那一份不在候选里")
+            reason = (
+                "换选的那一份不在候选里或已失效"
+                if ref in picks and status not in ("unverified", "awaiting_reading")
+                else _REASONS.get(status, _REASONS["unverified"])
+            )
+            out.problems.append(f"{label}：{reason}")
             continue
         if status == "resolved" or (status == "ambiguous" and chosen):
             for candidate in chosen:
@@ -199,26 +221,6 @@ def _label(need: AnyDataRequest, item: dict[str, Any]) -> str:
     elif key.get("period_end"):
         parts.append(f"{key.get('period_start')}–{key.get('period_end')}")
     return " ".join(p for p in parts if p)
-
-
-def _chosen(
-    item: dict[str, Any], pick: dict[str, Any] | None
-) -> list[dict[str, Any]] | None:
-    """用户换选的那一份（要在候选或已挑里）；没换就是 knowbase 挑的。"""
-    chosen = list(item.get("chosen") or [])
-    if pick is None:
-        return chosen
-    pool = chosen + list(item.get("candidates") or [])
-    found = next(
-        (
-            c
-            for c in pool
-            if c.get("material_id") == pick.get("material_id")
-            and int(c.get("version_no") or 0) == int(pick.get("version_no") or 0)
-        ),
-        None,
-    )
-    return [found] if found is not None else None
 
 
 def _pin(need_key: str, c: dict[str, Any]) -> dict[str, Any]:

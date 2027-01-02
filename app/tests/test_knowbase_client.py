@@ -326,3 +326,63 @@ async def test_industry_unavailable_preserves_draft_before_sending(monkeypatch):
         )
     assert failure.value.code == "classification_pending"
     send.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error", [None, "missing", "changed", "bad_type", "other", "empty", "wrong_process"]
+)
+@pytest.mark.parametrize("renew", [False, True])
+async def test_reviewed_grant_receipt_belongs_to_this_request(error, renew):
+    import json
+    from uuid import uuid4
+
+    from app.domain.edition_request import Reviewed
+
+    reviewed = Reviewed(resolution_id=uuid4(), revision=1)
+    expected = reviewed.model_dump(mode="json")
+    ref = "exact"
+    receipt = dict(
+        grant_id="g",
+        reviewed=expected,
+        ref=ref,
+        process="delegation",
+        executor_app="knowbench",
+        beneficiary="alice",
+    )
+    if error == "missing":
+        del receipt["reviewed"]
+    elif error == "changed":
+        receipt["reviewed"] = {**expected, "revision": 2}
+    elif error == "bad_type":
+        receipt["reviewed"] = {**expected, "revision": True}
+    elif error == "other":
+        receipt["ref"] = "wrong"
+    elif error == "empty":
+        receipt["grant_id"] = {}
+    elif error == "wrong_process":
+        receipt["process"] = "platform"
+    kb, seen, _ = client(lambda _: httpx.Response(201, json=receipt))
+    issue = (
+        kb.grant_by_confirmation(
+            subject="alice",
+            confirmation_id="authorization",
+            items=[],
+            ref=ref,
+            **expected,
+        )
+        if renew
+        else kb.run_grant("user", ref=ref, items=[], reviewed=reviewed)
+    )
+    if error:
+        with pytest.raises(ServiceUnavailableError) as exc:
+            await issue
+        assert exc.value.code == "grant_unconfirmed"
+    else:
+        assert await issue == receipt
+    [request] = seen
+    assert request.method == "POST"
+    payload = json.loads(request.content)
+    if renew:
+        assert {k: payload[k] for k in expected} == expected
+    else:
+        assert payload["reviewed"] == expected

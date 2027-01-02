@@ -20,6 +20,7 @@ from app.application.errors.exceptions import ServiceUnavailableError
 from app.application.ports.expert_materials import FilingRefused
 from app.application.workbench.reading_drafts import ReadingReference
 from app.domain.classification import IndustryPin
+from app.domain.edition_request import Reviewed, grant_receipt
 from app.domain.workbench.material_uses import MaterialWithdrawal
 from app.domain.workbench.ordinary_expert import MaterialPin
 from app.infrastructure.external.classification_sync import classification_client
@@ -212,16 +213,21 @@ class KnowbaseDataV2(KnowbaseClient):
         self,
         user_token: str,
         *,
-        process: str,
+        reviewed: Reviewed,
         ref: str,
         items: list[dict[str, Any]],
         ttl_seconds: int | None = None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"process": process, "ref": ref, "items": items}
+        payload: dict[str, Any] = {
+            "process": "delegation",
+            "ref": ref,
+            "items": items,
+            "reviewed": reviewed.model_dump(mode="json"),
+        }
         if ttl_seconds is not None:
             payload["ttl_seconds"] = ttl_seconds
         _, body, _ = await self._send("POST", "/run-grants", user_token, json=payload)
-        return body
+        return _reviewed_grant(body, reviewed, ref, None)
 
     async def register_session(self, user_token: str) -> dict[str, Any]:
         _, body, _ = await self._send("POST", "/sessions", user_token)
@@ -302,7 +308,12 @@ class KnowbaseDataV2(KnowbaseClient):
             await self._service_token(READ),
             json=payload,
         )
-        return body
+        return _reviewed_grant(
+            body,
+            Reviewed(resolution_id=UUID(resolution_id), revision=revision),
+            ref,
+            subject,
+        )
 
     async def _release(self, path: str) -> None:
         status, _, _ = await self._send("POST", path, await self._service_token(READ))
@@ -505,3 +516,13 @@ class KnowbaseDataV2(KnowbaseClient):
                 f"KnowBase refused the data query (HTTP {response.status_code})"
             )
         return response.json()
+
+
+def _reviewed_grant(
+    body: dict[str, Any], reviewed: Reviewed, ref: str, owner: str | None
+) -> dict[str, Any]:
+    if not grant_receipt(body, reviewed, ref, "delegation", owner):
+        raise ServiceUnavailableError(
+            "Check the original list grant", code="grant_unconfirmed"
+        )
+    return body

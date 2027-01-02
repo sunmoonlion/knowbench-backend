@@ -1545,6 +1545,10 @@ class WorkbenchStore(
         """清单 v2 的委托：记解析清单、授权 ref、确认与需求单、等数据状态。"""
         ...
 
+    async def resolution_target(
+        self, owner: str, resolution_id: str
+    ) -> tuple[str, str, str] | None: ...
+
     async def get_task_resolution(
         self, task_id: str, *, for_update: bool = False
     ) -> dict[str, Any] | None: ...

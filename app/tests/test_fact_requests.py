@@ -70,3 +70,36 @@ def test_a_facts_item_label_shows_the_period_end():
         "key": {"kind": "facts", "subject": "300750.SZ", "period_end": "2025-12-31"}
     }
     assert _label(need, item) == "营业收入与归母净利润 300750.SZ 2025-12-31"
+
+
+@pytest.mark.parametrize(
+    "request_body",
+    [
+        ASKED,
+        {
+            "subject": "300750.SZ",
+            "doc_type": "annual_report",
+            "period": ASKED["period"],
+        },
+    ],
+)
+def test_document_and_metrics_preserve_the_same_edition_requirements(request_body):
+    requested = {
+        "mode": "latest",
+        "at": "2026-07-17T12:30:00+08:00",
+        "max_age_seconds": 0,
+    }
+    need = _asked_need({**request_body, "selection": requested}, 1, 1)
+    assert need.selection is not None
+    assert need.selection.model_dump(mode="json", include=set(requested)) == requested
+    stored = need.model_dump(mode="json")
+    assert _revised([stored], "r1") == [need]
+    with pytest.raises(DataChoiceInvalid):
+        _asked_need(
+            {
+                **request_body,
+                "selection": {"mode": "latest", "at": "2026-07-17T12:00:00"},
+            },
+            1,
+            1,
+        )

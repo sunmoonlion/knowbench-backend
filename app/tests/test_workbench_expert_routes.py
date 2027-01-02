@@ -194,3 +194,72 @@ async def test_the_home_of_the_experts_and_the_to_do_list(make_client, db):  # n
     async with make_client(B) as http:
         body = (await http.get("/api/workbench/expert/overview")).json()
         assert body["running"] == []
+
+
+async def test_verification_returns_only_to_the_same_visible_assignment(
+    make_client, db, monkeypatch
+):
+    from app.interfaces.http.web import workbench_expert as routes
+
+    key = str(uuid.uuid4())
+    ref = f"knowbench:run:{uuid.uuid4()}"
+    reply = dict(
+        resolution_id=key,
+        revision=1,
+        task_ref=ref,
+        consumer="fa-1@2",
+        items=[dict(status="resolved", reason="display")],
+    )
+    calls = []
+
+    class Lists:
+        async def resolution(self, token, resolution_id, revision):
+            calls.append((token, resolution_id, revision))
+            return reply
+
+    async def owner():
+        return "caller"
+
+    make_client.app.dependency_overrides[routes.get_web_knowbase_token_provider] = (
+        lambda: owner
+    )
+    monkeypatch.setattr(routes, "knowbase_v2", Lists)
+    address = f"/api/workbench/verifications/{key}.1.0/location"
+    async with make_client(A) as http:
+        _, pid = await ready(http)
+        made = await setup_task(
+            db,
+            pid,
+            resolution=dict(
+                resolution_id=key,
+                revision=2,
+                consumer=reply["consumer"],
+                params={},
+                grant_ref=ref,
+                status="planning",
+                detail={},
+            ),
+            drive=False,
+        )
+        before = await count(db, "workbench_task_data")
+        assert (
+            await http.get(address.replace(key, str(uuid.uuid4())))
+        ).status_code == 404
+        assert not calls
+        result = await http.get(address)
+        assert result.status_code == 200, result.text
+        assert result.json()["task_id"] == made["task_id"]
+        assert result.json()["verification"] == key + ".1.0"
+        assert calls == [("caller", key, 1)]
+        assert (await http.get(address.replace(".0/", ".1/"))).status_code == 404
+        assert (await http.get(address.replace(".1.0/", ".2.0/"))).status_code == 404
+        reply["items"][0] = {"status": "unverified", "reason": "access_changed"}
+        assert (await http.get(address)).status_code == 404
+        reply["items"][0] = {"status": "unverified", "reason": "evidence_changed"}
+        reply["task_ref"] = "other"
+        assert (await http.get(address)).status_code == 404
+        assert await count(db, "workbench_task_data") == before
+    observed = len(calls)
+    async with make_client(B) as http:
+        assert (await http.get(address)).status_code == 404
+    assert len(calls) == observed

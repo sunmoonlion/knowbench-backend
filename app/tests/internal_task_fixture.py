@@ -6,6 +6,7 @@ from uuid import uuid4
 from app.application.workbench.catalog import PinnedTestCatalog
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
+from app.domain.edition_request import Reviewed
 from app.domain.workbench import knowbots
 from app.domain.workbench.data_plan import plan
 from app.domain.workbench.models import HandoverRequest
@@ -108,7 +109,12 @@ async def seed_data_trial(
     if bound.pins:
         grant = await kb.run_grant(
             "user-token",
-            process="delegation",
+            reviewed=Reviewed.model_validate(
+                {
+                    "resolution_id": resolved["resolution_id"],
+                    "revision": resolved["revision"],
+                }
+            ),
             ref=ref,
             items=bound.grant_items,
             ttl_seconds=3600,

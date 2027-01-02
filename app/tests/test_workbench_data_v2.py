@@ -55,6 +55,7 @@ def test_bindings_must_be_frozen_for_this_expert_version():
 
 def candidate(mid: str, basis: str = "display") -> dict:
     return {
+        "finding": {"state": "satisfied", "mode": "fixed", "reason": "display"},
         "material_id": mid,
         "version_no": 1,
         "sha256": "a" * 64,
@@ -212,6 +213,11 @@ def test_one_document_preserves_each_requested_rendition_in_the_grant(readings):
             "key": {"doc_type": "other"},
             "chosen": [
                 {
+                    "finding": {
+                        "state": "satisfied",
+                        "mode": "fixed",
+                        "reason": "display",
+                    },
                     "material_id": "m",
                     "version_no": 1,
                     "sha256": "a" * 64,
@@ -228,3 +234,50 @@ def test_one_document_preserves_each_requested_rendition_in_the_grant(readings):
         (v["rendition_kind"], v["rendition_sha256"]) for v in result.grant_items
     ] == [(r, ("b" if r == "pages" else "c") * 64) for r in readings]
     assert not result.missing and not result.problems
+
+
+def test_unverified_is_neither_an_offer_nor_a_supply_gap() -> None:
+    from app.domain.workbench.data_plan import item_ref
+
+    need = DataRequest.model_validate(
+        dict(
+            key="report",
+            name="报告",
+            subject="org:kb-sample",
+            doc_type="other_table",
+            period={"kind": "none"},
+            formats=["csv"],
+        )
+    )
+    blocked = dict(
+        material_id="m",
+        version_no=1,
+        basis="public",
+        sha256="a" * 64,
+        finding={"state": "unverified", "reason": "coverage_missing"},
+    )
+    for status in ("awaiting_reading", "unverified", "ambiguous", "resolved"):
+        item = {
+            "key": {"doc_type": need.doc_type},
+            "need_key": need.key,
+            "status": status,
+            "chosen": [blocked] if status == "resolved" else [],
+            "candidates": [blocked],
+        }
+        if status in ("awaiting_reading", "unverified"):
+            blocked_plan = plan({"items": [item]}, [need], supply_enabled=True)
+            assert (
+                blocked_plan.problems
+                and not blocked_plan.confirm
+                and not blocked_plan.pins
+            )
+        for after in (True, False):
+            result = plan(
+                {"items": [item]},
+                [need],
+                picks={item_ref(item): {"material_id": "m", "version_no": 1}},
+                supply_enabled=True,
+                after_supply=after,
+            )
+            assert result.problems and not result.pins and not result.confirm
+            assert not result.missing

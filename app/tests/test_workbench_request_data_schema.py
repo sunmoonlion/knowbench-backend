@@ -58,3 +58,22 @@ def test_schema_is_self_contained_and_does_not_restrict_nonfinancial_data():
     need.update(doc_type="other_text", period={"kind": "none"}, reading="text")
     VALIDATOR.validate({"task": "test-task", "needs": [need]})
     assert _asked_need(need, 1, 1).subject is None
+
+
+def test_the_same_edition_descriptor_is_accepted_for_documents_and_figures():
+    choice = {"mode": "as_of", "at": "2026-12-20T12:00:00+08:00"}
+    for body in (
+        NEED,
+        {
+            "subject": "300750.SZ",
+            "metrics": ["IS.REVENUE"],
+            "reason": "核对数字",
+            "essential": True,
+            "period": {"kind": "fixed", "start": "2025-01-01", "end": "2025-12-31"},
+        },
+    ):
+        VALIDATOR.validate(
+            {"task": "selection", "needs": [{**body, "selection": choice}]}
+        )
+        invalid = {**body, "selection": {**choice, "mode": "nearest"}}
+        assert list(VALIDATOR.iter_errors({"task": "selection", "needs": [invalid]}))

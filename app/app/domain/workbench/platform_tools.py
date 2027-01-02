@@ -156,6 +156,9 @@ TOOLS: dict[str, dict[str, Any]] = {
             "Request baseline periods separately. For figures specify metrics from describe_items "
             "(e.g. IS.REVENUE), fixed period, optional consolidation, duration and disclosure "
             "(first by default, latest for restated). The service selects the supplier for metrics. "
+            "Keep any required edition in selection for documents and metrics. "
+            "Use an explicit offset for as_of or latest, preserving zero lag. "
+            "A reporting period alone does not establish which edition is valid. "
             "Request report pages separately for source checks. For a specific supplier document "
             "query use the discovered source_query route and arguments. Correct rejected fields "
             "with describe_items; keep the requested data and document type."
@@ -187,6 +190,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                             "duration": {"enum": ["year", "half", "quarter", "ytd"]},
                             "disclosure": {"enum": ["first", "latest"]},
                             "doc_type": copy.deepcopy(_DATA_FIELDS["doc_type"]),
+                            "selection": copy.deepcopy(_DATA_FIELDS["selection"]),
                             "source_query": copy.deepcopy(_DATA_FIELDS["source_query"]),
                             "period": copy.deepcopy(_DATA_FIELDS["period"]),
                             "reading": {"enum": ["original", "text", "pages", "table"]},

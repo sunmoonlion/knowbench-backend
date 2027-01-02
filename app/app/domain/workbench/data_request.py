@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from app.domain.classification import IndustryPin
+from app.domain.edition_request import Selection
 
 DocType = Literal[
     "disclosure",
@@ -173,6 +174,7 @@ class DataRequest(IndustryPin, _Strict):
     doc_type: DocType
     period: PeriodRule
     formats: tuple[DataFormat, ...] = Field(min_length=1, max_length=6)
+    selection: Selection | None = None
     required: bool = True
     min_count: int = Field(default=1, ge=1, le=200)
     max_count: int = Field(default=1, ge=1, le=200)
@@ -209,6 +211,7 @@ class FactRequest(_Strict):
     consolidation: Literal["consolidated", "parent"] = "consolidated"
     duration: Literal["year", "half", "quarter", "ytd", "instant"] = "year"
     disclosure: Literal["first", "latest"] = "first"
+    selection: Selection | None = None
     required: bool = True
     description: str = Field(default="", max_length=500)
 

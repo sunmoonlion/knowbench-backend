@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.errors.exceptions import ServiceUnavailableError
 from app.application.workbench import (
     business_revocation,
+    commission_view,
     expert_duties,
     handoff_adoption,
     planning_probe,
@@ -46,6 +47,7 @@ from app.bootstrap.workbench import (
     web_workbench_store as workbench_store,
 )
 from app.domain.security import Principal
+from app.domain.workbench.data_plan import reviewable
 from app.domain.workbench.errors import (
     NotFound,
     StaleStateVersion,
@@ -126,6 +128,49 @@ async def task_step(
     except WorkbenchError as exc:
         raise _http(exc) from exc
     return {"contract_version": CONTRACT_VERSION, **view}
+
+
+@router.get("/verifications/{reference}/location")
+async def verification_location(
+    response: Response,
+    reference: str = Path(
+        pattern=r"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[1-9][0-9]{0,8}\.(0|[1-9][0-9]?|1[0-9]{2})$"
+    ),
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
+) -> dict[str, object]:
+    """From the KB edition view, locate the original task without asking for a new grant."""
+    response.headers["Cache-Control"] = "private, no-store"
+    owner = _actor(principal)
+    repo = workbench_store(session)
+    key, revision, index = reference.split(".")
+    target = await repo.resolution_target(owner, key)
+    try:
+        if not target:
+            raise NotFound("Unknown request")
+        task, ref, consumer = target
+        where = await commission_view.task_location(repo, owner, task)
+        issued = await knowbase_v2().resolution(await user_token(), key, int(revision))
+        items = issued.get("items")
+        if (
+            issued.get("resolution_id") != key
+            or issued.get("revision") != int(revision)
+            or issued.get("task_ref") != ref
+            or issued.get("consumer") != consumer
+            or not isinstance(items, list)
+            or int(index) >= len(items)
+            or not isinstance(items[int(index)], dict)
+            or not reviewable(items[int(index)])
+        ):
+            raise NotFound("Unknown request")
+        return {**where, "verification": reference}
+    except KnowbaseRefused as exc:
+        raise _http(NotFound("Unknown request")) from exc
+    except ServiceUnavailableError as exc:
+        raise _http(UserDataUnavailable("暂时无法核对清单")) from exc
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.get("/tasks/{task_id}/data")
